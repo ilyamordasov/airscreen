@@ -47,6 +47,8 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".ui.LordFilmActivity" android:exported="false"
+            android:screenOrientation="landscape" />
         <activity android:name=".ui.BroadcastsActivity" android:exported="false"
             android:screenOrientation="landscape" />
         <activity android:name=".ui.LinkShareActivity" android:exported="false"

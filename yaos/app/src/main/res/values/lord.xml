@@ -1,0 +1,22 @@
+<resources>
+    <string name="lord_title">Lordfilm</string>
+    <string name="lord_summary">Сериалы, поиск и избранное</string>
+    <string name="lord_search">Название сериала</string>
+    <string name="lord_find">Найти</string>
+    <string name="lord_all">Все сериалы</string>
+    <string name="lord_results">Результаты поиска</string>
+    <string name="lord_favorites">Избранное</string>
+    <string name="lord_save">☆ В избранное</string>
+    <string name="lord_remove">★ Убрать из избранного</string>
+    <string name="lord_wait">Загружаем…</string>
+    <string name="lord_failed">Не удалось загрузить каталог. Проверьте сеть или VPN.</string>
+    <string name="lord_empty">Сериалы не найдены</string>
+    <string name="lord_unavailable">Нет списка серий. Можно открыть страницу сериала.</string>
+    <string name="lord_page">Страница %1$d</string>
+    <string name="lord_next">Далее →</string>
+    <string name="lord_prev">← Назад</string>
+    <string name="lord_season">Сезон %1$d</string>
+    <string name="lord_episode">Серия %1$d</string>
+    <string name="lord_site">Открыть страницу</string>
+    <string name="lord_retry">Повторить</string>
+</resources>

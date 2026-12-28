@@ -20,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.airtv.receiver.R
 import com.airtv.receiver.link.MediaCandidate
+import com.airtv.receiver.link.LordFilm
 import com.airtv.receiver.link.SharedPage
 import com.airtv.receiver.link.TvCrateResolver
 import com.airtv.receiver.vpn.FreeCastVpnService
@@ -43,6 +44,14 @@ class BroadcastWebActivity : Activity() {
         if (tvPlayer && !isFinishing && !isDestroyed) web.reload()
     }
     private var tvPlayer = false
+    private var seriesPlayer = false
+    private val playerControls = object : Runnable {
+        override fun run() {
+            if (!seriesPlayer || isFinishing || isDestroyed) return
+            web.evaluateJavascript(SERIES_CONTROLS, null)
+            main.postDelayed(this, 1_000)
+        }
+    }
     private var discovering = false
     private var launched = false
     private var pointerMode = false
@@ -52,7 +61,9 @@ class BroadcastWebActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pageUrl = intent.getStringExtra(EXTRA_URL)?.let(SharedPage::parse) ?: run { finish(); return }
-        tvPlayer = intent.getBooleanExtra(EXTRA_TV_PLAYER, false) && TvCrateResolver.tvPlayer(pageUrl) == pageUrl
+        val referer = intent.getStringExtra(EXTRA_LORD_REFERER)
+        seriesPlayer = referer != null && LordFilm.isEpisode(pageUrl)
+        tvPlayer = seriesPlayer || intent.getBooleanExtra(EXTRA_TV_PLAYER, false) && TvCrateResolver.tvPlayer(pageUrl) == pageUrl
         if (!tvPlayer && !intent.getBooleanExtra(EXTRA_FORCE_WEB, false) && TvCrateResolver.supports(pageUrl)) {
             startActivity(Intent(this, StreamPlaybackActivity::class.java)
                 .putExtra(StreamPlaybackActivity.EXTRA_SOURCE_PAGE, pageUrl))
@@ -139,7 +150,8 @@ class BroadcastWebActivity : Activity() {
         }
         root.addView(pointer, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.LEFT))
         setContentView(root)
-        web.loadUrl(pageUrl)
+        if (seriesPlayer) web.loadUrl(pageUrl, mapOf("Referer" to requireNotNull(referer)))
+        else web.loadUrl(pageUrl)
         if (tvPlayer) {
             toolbar.visibility = View.GONE
             web.keepScreenOn = true
@@ -192,6 +204,8 @@ class BroadcastWebActivity : Activity() {
             val command = when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
                     "if (v.paused) v.play(); else v.pause();"
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (seriesPlayer) "v.currentTime=Math.max(0,v.currentTime-10);" else return super.dispatchKeyEvent(event)
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (seriesPlayer) "v.currentTime+=10;" else return super.dispatchKeyEvent(event)
                 KeyEvent.KEYCODE_MEDIA_PLAY -> "v.play();"
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> "v.pause();"
                 else -> return super.dispatchKeyEvent(event)
@@ -251,6 +265,7 @@ class BroadcastWebActivity : Activity() {
     }
 
     override fun onStop() {
+        main.removeCallbacks(playerControls)
         FreeCastVpnService.forgetRoute(routeChanged)
         if (tvPlayer) {
             web.evaluateJavascript("var videoElement = document.querySelector('video'); if (videoElement) videoElement.pause()", null)
@@ -263,6 +278,7 @@ class BroadcastWebActivity : Activity() {
         super.onStart()
         if (tvPlayer) {
             web.onResume()
+            if (seriesPlayer) main.post(playerControls)
             FreeCastVpnService.observeRoute(routeChanged)
         }
     }
@@ -289,6 +305,23 @@ class BroadcastWebActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
     companion object {
+        const val EXTRA_LORD_REFERER = "lord_referer"
+        private const val SERIES_CONTROLS = """
+            (function() {
+                const video = document.querySelector('video');
+                if (video && !window.freecastStarted) {
+                    window.freecastStarted = true;
+                    video.play().catch(function(){});
+                }
+                const skip = Array.from(document.querySelectorAll('button,[role=button],.vast-skip-button,.videoAdUiSkipButton')).find(function(b) {
+                    const text = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
+                    return ['пропустить рекламу','пропустить','skip ad','skip ads'].includes(text) &&
+                        !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !b.closest('a') &&
+                        b.offsetWidth && b.offsetHeight && getComputedStyle(b).visibility === 'visible';
+                });
+                if (skip) skip.click();
+            })();
+        """
         const val EXTRA_URL = "broadcast_url"
         const val EXTRA_DISCOVER_MEDIA = "discover_media"
         const val EXTRA_TV_PLAYER = "tvcrate_player"

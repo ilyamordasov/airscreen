@@ -179,6 +179,7 @@ class MainActivity : Activity() {
         when (destination) {
             TvDashboard.Destination.RECEIVER -> showReceiverDetails()
             TvDashboard.Destination.BROADCASTS -> startActivity(Intent(this, BroadcastsActivity::class.java))
+            TvDashboard.Destination.LORD -> startActivity(Intent(this, LordFilmActivity::class.java))
             TvDashboard.Destination.VPN -> startActivity(Intent(this, VpnActivity::class.java))
             TvDashboard.Destination.UPDATES -> startActivity(Intent(this, UpdateActivity::class.java))
             TvDashboard.Destination.SETTINGS -> showSettings()
