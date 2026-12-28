@@ -3,6 +3,7 @@ package com.airtv.receiver.ui
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -103,6 +104,16 @@ class BroadcastWebActivity : Activity() {
                     tvPlayer && request.isForMainFrame && request.url.toString() != pageUrl
 
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
+                    if (seriesPlayer && !request.isForMainFrame && request.url.host == "vuegenesisvue.com" &&
+                        request.url.path == "/load-xml/") {
+                        android.util.Log.i("SeriesPlayer", "Returning empty VAST playlist")
+                        return android.webkit.WebResourceResponse(
+                            "application/xml", "UTF-8", 200, "OK",
+                            mapOf("Access-Control-Allow-Origin" to "https://${Uri.parse(pageUrl).host}",
+                                "Access-Control-Allow-Credentials" to "true", "Cache-Control" to "no-store"),
+                            """<VAST version="3.0"></VAST>""".byteInputStream()
+                        )
+                    }
                     if (discovering) MediaCandidate.parse(request.url.toString())?.let { candidate ->
                         main.post { if (!launched && discovering) openStream(candidate) }
                     }
