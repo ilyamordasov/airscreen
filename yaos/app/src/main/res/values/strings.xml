@@ -199,7 +199,10 @@
     <string name="p2p_directory_loading">Загружаем варианты из каталога AceStreamID…</string>
     <string name="p2p_directory_count">Вариантов из AceStreamID: %1$d для «Матч! Премьер». Отметки каталога не гарантируют показ.</string>
     <string name="p2p_directory_empty">В каталоге AceStreamID сейчас нет вариантов.</string>
-    <string name="p2p_directory_unavailable">Каталог AceStreamID сейчас недоступен.</string>
+    <string name="p2p_directory_unavailable">Каталог AceStreamID недоступен (%1$s).</string>
+    <string name="p2p_directory_saved">AceStreamID недоступен (%1$s). Показан сохранённый список за последние сутки.</string>
+    <string name="p2p_timeout">истекло время ожидания</string>
+    <string name="p2p_vpn_required">VPN не подключён. Проверьте подключение в разделе VPN и повторите поиск.</string>
     <string name="p2p_stream">P2P-эфир</string>
     <string name="p2p_search_source">Ace Search</string>
     <string name="p2p_directory_working">AceStreamID · отметили как рабочий</string>

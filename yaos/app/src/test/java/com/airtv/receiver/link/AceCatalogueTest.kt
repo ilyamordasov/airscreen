@@ -32,6 +32,20 @@ class AceCatalogueTest {
         assertNull(AceSource.parse(AceSource.Kind.CONTENT_ID, "$hash&format=redirect"))
     }
 
+    @Test fun `a saved directory expires after a day`() {
+        val file = java.io.File.createTempFile("directory", ".html")
+        try {
+            val cache = AceDirectoryCache(file)
+            val id = "b".repeat(40)
+            cache.save("""<ul id="acestreamids">${row(id)}</ul>""")
+            assertEquals(id, cache.recent().single().source.id)
+            file.setLastModified(System.currentTimeMillis() - 86_401_000L)
+            assertEquals(0, cache.recent().size)
+        } finally {
+            file.delete()
+        }
+    }
+
     private fun row(id: String, good: String = "", bad: String = "") = """
         <li class="acestreamidID"><div class="col_id">
           <a href="acestream://$id">Stream</a>

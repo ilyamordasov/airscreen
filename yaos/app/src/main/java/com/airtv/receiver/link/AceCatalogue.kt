@@ -2,6 +2,7 @@ package com.airtv.receiver.link
 
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.util.Locale
@@ -74,5 +75,19 @@ internal object AceCatalogue {
         }
     } finally {
         connection.disconnect()
+    }
+}
+
+/** Keep only a recently verified directory page, never a failed or empty response. */
+internal class AceDirectoryCache(private val file: File) {
+    fun save(html: String) {
+        val temp = File(file.parentFile, file.name + ".tmp")
+        temp.writeText(html)
+        if (!temp.renameTo(file)) throw IOException("Directory cache write failed")
+    }
+
+    fun recent(): List<AceCatalogue.DirectoryEntry> {
+        if (!file.isFile || System.currentTimeMillis() - file.lastModified() !in 0L..86_400_000L) return emptyList()
+        return AceCatalogue.directory(file.readText())
     }
 }

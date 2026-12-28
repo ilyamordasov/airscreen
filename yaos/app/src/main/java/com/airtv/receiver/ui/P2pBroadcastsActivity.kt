@@ -2,6 +2,15 @@ package com.airtv.receiver.ui
 
 import android.app.Activity
 import android.os.Bundle
+import android.net.VpnService
+import android.os.SystemClock
+import com.airtv.receiver.link.AceDirectoryCache
+import com.airtv.receiver.vpn.FreeCastVpnService
+import com.airtv.receiver.vpn.VpnProfileStore
+import java.io.File
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -40,6 +49,12 @@ class P2pBroadcastsActivity : Activity() {
     private var directory = emptyList<AceCatalogue.DirectoryEntry>()
     private var search = emptyList<AceCatalogue.SearchEntry>()
     private var pending = 0
+    private var reloadAfterHandover = false
+    private val routeChanged: () -> Unit = {
+        if (visible && !checking && !isFinishing && !isDestroyed) {
+            if (pending == 0) load() else reloadAfterHandover = true
+        }
+    }
     private var engineReady = false
     private var checking = false
     private var visible = false
@@ -91,15 +106,17 @@ class P2pBroadcastsActivity : Activity() {
         setContentView(TvChrome.page(this, TvChrome.Section.BROADCASTS,
             getString(R.string.p2p_title), null, content, titleActions = actions))
         retry.requestFocus()
-        load()
     }
 
     override fun onStart() {
         super.onStart()
         visible = true
+        FreeCastVpnService.observeRoute(routeChanged)
+        if (!engineReady && pending == 0) load()
     }
 
     override fun onStop() {
+        FreeCastVpnService.forgetRoute(routeChanged)
         visible = false
         releasePrepared()
         super.onStop()
@@ -183,18 +200,62 @@ class P2pBroadcastsActivity : Activity() {
         checkedCards.clear()
         carousel.replace(emptyList())
         inspect.isEnabled = false
-        pending = 2
+        pending = 1
         retry.setText(R.string.p2p_search_in_progress)
         engineStatus.setText(R.string.p2p_engine_loading)
         directoryStatus.setText(R.string.p2p_directory_loading)
+        val profile = VpnProfileStore.load(this)
+        if (profile == null) {
+            discover()
+            return
+        }
+        if (profile.isPlaceholder || VpnService.prepare(this) != null) {
+            vpnUnavailable()
+            return
+        }
+        FreeCastVpnService.connect(this)
         workers.execute {
+            val deadline = SystemClock.elapsedRealtime() + 15_000
+            while (!Thread.currentThread().isInterrupted && FreeCastVpnService.connectionState in listOf(FreeCastVpnService.State.CONNECTING,
+                    FreeCastVpnService.State.STOPPING) && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(100)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (FreeCastVpnService.connectionState == FreeCastVpnService.State.CONNECTED) discover()
+                else vpnUnavailable()
+            }
+        }
+    }
+
+    private fun vpnUnavailable() {
+        engineStatus.setText(R.string.p2p_vpn_required)
+        directoryStatus.text = ""
+        complete()
+    }
+
+    private fun discover() {
+        pending = 2
+        workers.execute {
+            val cache = AceDirectoryCache(File(cacheDir, "ace-directory.html"))
+            var http = 0
             val result = runCatching {
                 val connection = (URL(DIRECTORY).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 7_000
-                    readTimeout = 7_000
+                    connectTimeout = 12_000
+                    readTimeout = 15_000
                 }
-                AceCatalogue.directory(AceCatalogue.read(connection))
+                val html = try {
+                    http = connection.responseCode
+                    AceCatalogue.read(connection)
+                } finally {
+                    connection.disconnect()
+                }
+                AceCatalogue.directory(html).also { entries ->
+                    if (entries.isNotEmpty()) runCatching { cache.save(html) }
+                        .onFailure { Log.w(TAG, "Directory cache failed (${it.javaClass.simpleName})") }
+                }
             }
+            val saved = if (result.isFailure) runCatching { cache.recent() }.getOrDefault(emptyList()) else emptyList()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess {
@@ -202,8 +263,17 @@ class P2pBroadcastsActivity : Activity() {
                     directoryStatus.text = if (it.isEmpty()) getString(R.string.p2p_directory_empty)
                         else getString(R.string.p2p_directory_count, it.size)
                 }.onFailure {
-                    Log.w(TAG, "Directory request failed (${it.javaClass.simpleName})")
-                    directoryStatus.setText(R.string.p2p_directory_unavailable)
+                    Log.w(TAG, "Directory request failed (HTTP=$http, ${it.javaClass.simpleName})")
+                    directory = saved
+                    val reason = when {
+                        http >= 400 -> "HTTP $http"
+                        it is UnknownHostException -> "DNS"
+                        it is SSLException -> "TLS"
+                        it is SocketTimeoutException -> getString(R.string.p2p_timeout)
+                        else -> it.javaClass.simpleName
+                    }
+                    directoryStatus.text = getString(if (saved.isEmpty()) R.string.p2p_directory_unavailable
+                        else R.string.p2p_directory_saved, reason)
                 }
                 complete()
             }
@@ -252,7 +322,14 @@ class P2pBroadcastsActivity : Activity() {
 
     private fun complete() {
         pending--
-        if (pending == 0) retry.setText(R.string.p2p_retry_search)
+        if (pending == 0) {
+            retry.setText(R.string.p2p_retry_search)
+            if (reloadAfterHandover && visible && !checking) {
+                reloadAfterHandover = false
+                load()
+                return
+            }
+        }
         if (engineReady) showSources()
     }
 
