@@ -16,6 +16,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.annotation.SuppressLint
@@ -46,6 +47,7 @@ class LordFilmActivity : Activity() {
     private val saved by lazy { getSharedPreferences(if (kino) KINO else "lordfilm", MODE_PRIVATE) }
     private val favorites = linkedMapOf<String, Series>()
     private lateinit var input: EditText
+    private lateinit var searchButton: ImageButton
     private lateinit var grid: RecyclerView
     private lateinit var library: View
     private val shows = mutableListOf<Series>()
@@ -136,13 +138,34 @@ class LordFilmActivity : Activity() {
                 addView(button("‹") { finish() }.apply { textSize = 25f; setPadding(0,0,0,0) }, LinearLayout.LayoutParams(dp(48), dp(46)))
                 addView(label(getString(providerTitle), 30f).apply { setPadding(dp(14),0,0,0) },
                     LinearLayout.LayoutParams(0,-2,1f))
-                if (kino) {
-                    addView(button(getString(R.string.kino_series)) { category(false) })
-                    addView(button(getString(R.string.kino_films)) { category(true) })
+                fun control(width: Int = -2) = LinearLayout.LayoutParams(width, dp(46)).apply {
+                    marginStart = dp(12)
                 }
-                addView(input, LinearLayout.LayoutParams(dp(if (kino) 218 else 280), dp(44)))
+                if (kino) {
+                    addView(button(getString(R.string.kino_series)) { category(false) }, control())
+                    addView(button(getString(R.string.kino_films)) { category(true) }, control())
+                }
+                searchButton = ImageButton(context).apply {
+                    setImageResource(R.drawable.ic_catalog_search)
+                    imageTintList = getColorStateList(R.color.button_text)
+                    setBackgroundResource(R.drawable.bg_button)
+                    contentDescription = getString(R.string.catalog_search)
+                    setOnClickListener {
+                        input.visibility = View.VISIBLE
+                        input.requestFocus()
+                        visibility = View.GONE
+                        input.post {
+                            if (input.hasFocus()) getSystemService(InputMethodManager::class.java)
+                                .showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                        }
+                    }
+                }
+                addView(searchButton, control(dp(46)))
+                input.visibility = View.GONE
+                addView(input, control(dp(if (kino) 218 else 280)))
                 addView(button(getString(R.string.lord_clear)) { input.setText(""); input.requestFocus() }
-                    .apply { visibility = View.GONE; input.doAfterTextChanged { visibility = if (it.isNullOrEmpty()) View.GONE else View.VISIBLE } })
+                    .apply { visibility = View.GONE; input.doAfterTextChanged { visibility = if (it.isNullOrEmpty()) View.GONE else View.VISIBLE } },
+                    control())
             })
             addView(grid, LinearLayout.LayoutParams(-1,0,1f).apply { topMargin = dp(8) })
         }
@@ -155,9 +178,18 @@ class LordFilmActivity : Activity() {
         grid.post { grid.findViewHolderForAdapterPosition(1)?.itemView?.requestFocus() }
     }
 
+    private fun focusSearch() = if (input.visibility == View.VISIBLE) input.requestFocus() else searchButton.requestFocus()
+
+    private fun closeSearch() {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
+        input.setText("")
+        searchButton.visibility = View.VISIBLE
+        input.visibility = View.GONE
+    }
+
     private fun category(movies: Boolean) {
         films = movies
-        input.setText("")
+        closeSearch()
         input.removeCallbacks(delayedSearch)
         generation++
         reset()
@@ -174,7 +206,7 @@ class LordFilmActivity : Activity() {
         seen.clear()
         tiles.refresh()
         grid.scrollToPosition(0)
-        if (stars.isNotEmpty() && !input.hasFocus()) focusFirst()
+        if (stars.isNotEmpty() && !searchButton.hasFocus() && !input.hasFocus()) focusFirst()
         load()
     }
 
@@ -208,7 +240,7 @@ class LordFilmActivity : Activity() {
             page++
             tiles.notifyItemRemoved(start)
             tiles.notifyItemRangeInserted(start, added.size + if (more || shows.isEmpty()) 1 else 0)
-            if (number == 1 && !input.hasFocus() && selected == null && !grid.hasFocus()) focusFirst()
+            if (number == 1 && !searchButton.hasFocus() && !input.hasFocus() && selected == null && !grid.hasFocus()) focusFirst()
             grid.post { checkMore() }
         }
     }
@@ -276,7 +308,7 @@ class LordFilmActivity : Activity() {
         fun bind(star: Boolean, show: Series, position: Int) {
             setOnKeyListener { _, key, event ->
                 key == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN &&
-                    position <= columns && (star || stars.isEmpty()) && input.requestFocus()
+                    position <= columns && (star || stars.isEmpty()) && focusSearch()
             }
             poster(show, image)
             title.text = show.title
@@ -571,8 +603,8 @@ class LordFilmActivity : Activity() {
     override fun onBackPressed() {
         when {
             selected != null -> backToFeed()
-            input.text.isNotEmpty() -> input.setText("")
-            grid.canScrollVertically(-1) -> { grid.scrollToPosition(0); input.requestFocus() }
+            input.visibility == View.VISIBLE -> { closeSearch(); focusSearch() }
+            grid.canScrollVertically(-1) -> { grid.scrollToPosition(0); focusSearch() }
             else -> super.onBackPressed()
         }
     }

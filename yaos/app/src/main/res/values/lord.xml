@@ -17,4 +17,5 @@
     <string name="lord_minutes">%1$d мин</string>
     <string name="lord_site">Открыть страницу</string>
     <string name="lord_retry">Повторить</string>
+    <string name="catalog_search">Поиск</string>
 </resources>
