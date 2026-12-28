@@ -48,11 +48,13 @@ class BroadcastWebActivity : Activity() {
     private var seriesPlayer = false
     private var preparingSeries = false
     private var reportedHeight = 0
+    private val retryId = java.util.UUID.randomUUID().toString()
     private val playerControls = object : Runnable {
         override fun run() {
             if (!seriesPlayer || isFinishing || isDestroyed) return
-            web.evaluateJavascript(SERIES_CONTROLS) { value ->
+            web.evaluateJavascript(SERIES_CONTROLS.replace("RETRY_ID", retryId)) { value ->
                 val height = value.toIntOrNull() ?: return@evaluateJavascript
+                if (height == -3) android.util.Log.w("LordFilm", "Decode failure, retrying at 720p")
                 if (height > 0 && reportedHeight != height) {
                     reportedHeight = height
                     android.util.Log.i("LordFilm", "Decoded video height: $height")
@@ -233,6 +235,7 @@ class BroadcastWebActivity : Activity() {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 web.evaluateJavascript("""
                     (function() {
+                        if (window.freecastRetry && window.freecastRetry()) return;
                         var error = document.getElementById('error');
                         var retry = document.getElementById('err-retry');
                         if (error && error.offsetHeight && retry) { retry.click(); return; }
@@ -329,7 +332,49 @@ class BroadcastWebActivity : Activity() {
         const val EXTRA_LORD_REFERER = "lord_referer"
         private const val SERIES_CONTROLS = """
             (function() {
-                const video = document.querySelector('video');
+                const videos = Array.from(document.querySelectorAll('video'));
+                const video = videos.find(v => v.duration > 300 && isFinite(v.duration)) || videos[0];
+                const key = 'fc.retry.RETRY_ID';
+                const retry = JSON.parse(sessionStorage.getItem(key) || 'null');
+                const failed = videos.some(v => v.error && v.error.code === 3) ||
+                    (document.body && document.body.innerText.includes('PIPELINE_ERROR_DECODE'));
+                const content = video && video.duration > 300 && isFinite(video.duration);
+                if (content && window.fcPosition && Math.abs(video.duration - window.fcPosition.duration) >= 5)
+                    window.fcPosition = null;
+                if (content && video.currentTime > 0 && !video.seeking && !failed) {
+                    window.fcPosition = {time: video.currentTime, duration: video.duration};
+                }
+                window.freecastRetry = function() {
+                    if (!failed || window.fcReloading) return false;
+                    const position = content && video.currentTime > 0 ?
+                        {time: video.currentTime, duration: video.duration} : window.fcPosition || retry || {};
+                    position.resumed = false;
+                    sessionStorage.setItem(key, JSON.stringify(position));
+                    localStorage.setItem('player.quality', '720');
+                    window.fcReloading = true;
+                    location.reload();
+                    return true;
+                };
+                if (failed && !retry && window.freecastRetry()) return -3;
+                if (failed) {
+                    if (document.body && !document.getElementById('fc-retry')) {
+                        const hint = document.createElement('div');
+                        hint.id = 'fc-retry';
+                        hint.textContent = 'OK — повторить в 720p';
+                        hint.style.cssText = 'position:fixed;bottom:12%;left:30%;width:40%;text-align:center;background:#171721;color:white;padding:12px;z-index:2147483647;font-size:20px';
+                        document.body.appendChild(hint);
+                    }
+                    return 0;
+                }
+                const hint = document.getElementById('fc-retry');
+                if (hint) hint.remove();
+                if (retry && retry.time && !retry.resumed && content && video.readyState >= 2 &&
+                    Math.abs(video.duration - retry.duration) < 5 && !video.seeking) {
+                    video.currentTime = Math.max(0, retry.time - 3);
+                    retry.resumed = true;
+                    sessionStorage.setItem(key, JSON.stringify(retry));
+                    video.play().catch(function(){});
+                }
                 if (video && !window.freecastStarted) {
                     window.freecastStarted = true;
                     video.play().catch(function(){});
