@@ -24,6 +24,6 @@ internal class SoftwareVideoRenderers(context: Context) : DefaultRenderersFactor
         out: ArrayList<Renderer>,
     ) {
         out.add(FfmpegVideoRenderer(allowedVideoJoiningTimeMs, eventHandler, eventListener,
-            MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY))
+            10))
     }
 }

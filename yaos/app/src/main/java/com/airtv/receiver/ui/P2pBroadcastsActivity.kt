@@ -54,6 +54,7 @@ class P2pBroadcastsActivity : Activity() {
     private val access = mutableMapOf<AceSource, AceAccess>()
     private var scanning = false
     private var opening = false
+    private var playing: AceSource? = null
     private var generation = 0
     private var directory = emptyList<AceCatalogue.DirectoryEntry>()
     private var search = emptyList<AceCatalogue.SearchEntry>()
@@ -116,7 +117,8 @@ class P2pBroadcastsActivity : Activity() {
                     runOnUiThread {
                         opening = false
                         if (visible && !isFinishing && !isDestroyed) {
-                            startActivity(AcePlaybackActivity.intent(this, source, session))
+                            playing = source
+                            startActivityForResult(AcePlaybackActivity.intent(this, source, session), PLAY_REQUEST)
                         } else session?.stopInBackground()
                     }
                 }
@@ -139,6 +141,20 @@ class P2pBroadcastsActivity : Activity() {
         setContentView(TvChrome.page(this, TvChrome.Section.BROADCASTS,
             getString(R.string.p2p_title), null, content, titleActions = actions))
         retry.requestFocus()
+    }
+
+    @Deprecated("Playback results use startActivityForResult")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PLAY_REQUEST) return
+        val source = playing ?: return
+        playing = null
+        when (resultCode) {
+            AcePlaybackActivity.RESULT_PREMIUM -> access[source] = AceAccess.PREMIUM
+            AcePlaybackActivity.RESULT_UNAVAILABLE -> access[source] = AceAccess.UNAVAILABLE
+            else -> return
+        }
+        if (visible) showSources()
     }
 
     override fun onStart() {
@@ -218,6 +234,7 @@ class P2pBroadcastsActivity : Activity() {
                 access[source] = when {
                     result.isSuccess -> AceAccess.ACCEPTED
                     result.exceptionOrNull() is AcePlaybackSession.PremiumRequired -> AceAccess.PREMIUM
+                    result.exceptionOrNull() is AcePlaybackSession.ContentUnavailable -> AceAccess.UNAVAILABLE
                     else -> AceAccess.UNKNOWN
                 }
                 showSources()
@@ -405,12 +422,13 @@ class P2pBroadcastsActivity : Activity() {
         carousel.replace(visibleCards)
         inspect.isEnabled = visibleCards.isNotEmpty()
         val hidden = access.values.count { it == AceAccess.PREMIUM }
+        val unavailable = access.values.count { it == AceAccess.UNAVAILABLE }
         val total = posters.distinctBy { it.key }.size
         accessStatus.text = when {
             total == 0 -> ""
             access.size < total -> getString(R.string.p2p_filter_progress, access.size, total, hidden)
             hidden == total -> getString(R.string.p2p_filter_all)
-            else -> getString(R.string.p2p_filter_done, hidden)
+            else -> getString(R.string.p2p_filter_done, hidden, unavailable)
         }
         if (pending == 0 && visibleCards.isEmpty() && access.size == total && visible) alternative.requestFocus()
         scanNext()
@@ -423,11 +441,11 @@ class P2pBroadcastsActivity : Activity() {
         val request = generation
         scanning = true
         probeWorker.execute {
+            var accepted: AcePlaybackSession? = null
             val result = runCatching {
                 val port = AceStreamEngine.port(this)
                 AceAccess.check {
-                    val session = AcePlaybackSession.open(port, source, timeout = 5_000)
-                    session.stop()
+                    accepted = AcePlaybackSession.open(port, source, timeout = 5_000)
                 }
             }.getOrElse {
                 Log.w(TAG, "Access probe failed (${it.javaClass.simpleName})")
@@ -435,6 +453,12 @@ class P2pBroadcastsActivity : Activity() {
             }
             runOnUiThread {
                 scanning = false
+                accepted?.let { session ->
+                    if (visible && !opening && !checking && request == generation && !isFinishing && !isDestroyed) {
+                        prepared = source to session
+                        main.postDelayed(expirePrepared, 25_000)
+                    } else session.stopInBackground()
+                }
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (request == generation) {
                     access[source] = result
@@ -452,6 +476,7 @@ class P2pBroadcastsActivity : Activity() {
     )
 
     private companion object {
+        const val PLAY_REQUEST = 406
         const val TAG = "P2pCatalogue"
         const val DIRECTORY = "https://acestreamid.com/channel/match-premyer"
     }

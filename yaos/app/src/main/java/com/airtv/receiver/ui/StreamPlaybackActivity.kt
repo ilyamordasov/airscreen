@@ -36,6 +36,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import com.airtv.receiver.link.ProgrammeGuideClient.Channel
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -73,6 +75,7 @@ class StreamPlaybackActivity : Activity() {
     private var currentStream: TvCrateStream? = null
     private lateinit var outputs: List<LiveVideoOutput>
     private var outputIndex = 0
+    private val softwareQuality = SoftwareVideoQuality()
     private val output get() = outputs[outputIndex]
     private val lastOutput get() = outputIndex == outputs.lastIndex
     private var frameTimeout: Runnable? = null
@@ -101,7 +104,9 @@ class StreamPlaybackActivity : Activity() {
         if (directMediaUrl == null && tvCratePage == null) { finish(); return }
         enterFullscreen()
 
-        outputs = LiveVideoOutput.order(tvCratePage != null, android.os.Process.is64Bit())
+        val channel = tvCratePage?.substringBefore('?')?.trimEnd('/')
+        val okko = channel == Channel.OKKO_FOOTBALL.page || channel == Channel.OKKO_PRIME.page
+        outputs = LiveVideoOutput.order(tvCratePage != null, android.os.Process.is64Bit(), okko)
         playerView = createPlayerView()
         status = TvChrome.label(this, "Подключаемся к видеопотоку…", 20f).apply {
             val inset = TvChrome.dp(this@StreamPlaybackActivity, 16)
@@ -163,7 +168,7 @@ class StreamPlaybackActivity : Activity() {
     private fun createPlayerView(parent: FrameLayout? = null): PlayerView {
         val view = when (output) {
             LiveVideoOutput.SURFACE -> PlayerView(this)
-            LiveVideoOutput.TEXTURE -> layoutInflater.inflate(R.layout.player_compatibility, parent, false) as PlayerView
+            LiveVideoOutput.TEXTURE, LiveVideoOutput.HARDWARE_TEXTURE -> layoutInflater.inflate(R.layout.player_compatibility, parent, false) as PlayerView
             LiveVideoOutput.FFMPEG -> layoutInflater.inflate(R.layout.player_software, parent, false) as PlayerView
         }
         return view.apply {
@@ -371,7 +376,7 @@ class StreamPlaybackActivity : Activity() {
         showLoading(when (output) {
             LiveVideoOutput.FFMPEG -> getString(R.string.stream_software)
             LiveVideoOutput.TEXTURE -> getString(R.string.stream_compatibility)
-            LiveVideoOutput.SURFACE -> "Подключаемся к видеопотоку…"
+            LiveVideoOutput.SURFACE, LiveVideoOutput.HARDWARE_TEXTURE -> "Подключаемся к видеопотоку…"
         })
         val http = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(10_000)
@@ -391,10 +396,29 @@ class StreamPlaybackActivity : Activity() {
         val next = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .build()
-        if (output == LiveVideoOutput.FFMPEG) {
-            // Prefer a lower rendition on low-power TVs, keeping single-rendition HD streams playable.
+        if (stream != null) {
+            // TV firmware can report a 720p UI even when the video layer supports Full HD.
             next.trackSelectionParameters = next.trackSelectionParameters.buildUpon()
-                .setMaxVideoSize(1280, 720).build()
+                .clearViewportSizeConstraints().setMaxVideoSize(1920, 1080).build()
+        }
+        if (output == LiveVideoOutput.FFMPEG) {
+            fun applyQuality() {
+                val height = softwareQuality.height
+                next.trackSelectionParameters = next.trackSelectionParameters.buildUpon()
+                    .setMaxVideoSize(height * 16 / 9, height).build()
+            }
+            applyQuality()
+            next.addAnalyticsListener(object : AnalyticsListener {
+                override fun onDroppedVideoFrames(
+                    eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long,
+                ) {
+                    if (player !== next || !next.isPlaying) return
+                    if (softwareQuality.dropped(droppedFrames, elapsedMs)) {
+                        Log.i(TAG, "Reducing software video limit to ${softwareQuality.height}p")
+                        applyQuality()
+                    }
+                }
+            })
         }
         player = next
         playerView.player = next

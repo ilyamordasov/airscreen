@@ -15,6 +15,7 @@ internal class AcePlaybackSession private constructor(
     data class Stats(val downloadKilobytesPerSecond: Long?, val peers: Long?)
 
     class PremiumRequired : IOException()
+    class ContentUnavailable : IOException()
 
     fun stats(): Stats? = statsPath?.let {
         parseStats(JSONObject(read(port, it, 1_500)))
@@ -34,9 +35,14 @@ internal class AcePlaybackSession private constructor(
     companion object {
         fun open(port: Int, source: AceSource, timeout: Int = 40_000): AcePlaybackSession {
             val reply = JSONObject(read(port, "/ace/manifest.m3u8?format=json&${source.parameter}", timeout))
+            return parse(reply, port)
+        }
+
+        internal fun parse(reply: JSONObject, port: Int): AcePlaybackSession {
             val error = reply.opt("error")?.takeUnless { it == JSONObject.NULL }
             if (error != null) {
                 if (error.toString().contains("premium", ignoreCase = true)) throw PremiumRequired()
+                if (error.toString().contains("failed to load content", ignoreCase = true)) throw ContentUnavailable()
                 throw IOException("Engine rejected the source")
             }
             val playback = reply.getJSONObject("response")

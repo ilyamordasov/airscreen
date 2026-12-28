@@ -174,7 +174,7 @@
     <string name="broadcast_guide_hours">Сейчас · осталось %1$d ч %2$d мин</string>
     <string name="broadcast_guide_unavailable">Программа недоступна</string>
     <string name="p2p_filter_progress">Проверено %1$d из %2$d · Скрыто с Premium: %3$d</string>
-    <string name="p2p_filter_done">Скрыто с Premium: %1$d · Альтернатива — «Матч! Премьер» на TVCrate</string>
+    <string name="p2p_filter_done">Premium: %1$d · Недоступно: %2$d · «Матч! Премьер» можно открыть на TVCrate</string>
     <string name="p2p_filter_all">Все варианты требуют Premium. Откройте «Матч! Премьер» на TVCrate.</string>
     <string name="p2p_manifest_ok">Движок принял запрос</string>
     <string name="p2p_access_unknown">Доступ не подтверждён</string>
@@ -218,6 +218,7 @@
     <string name="ace_premium_required">Для этого источника Ace Stream требует Premium.</string>
     <string name="ace_connecting_source">Движок запущен. Подключаемся к источнику…</string>
     <string name="ace_buffering">Получаем видео из P2P-сети…</string>
+    <string name="ace_content_unavailable">Источник не отдал данные эфира. Выберите другой вариант или откройте TVCrate.</string>
     <string name="ace_source_timeout">Источник не ответил вовремя. Можно повторить или выбрать другой вариант.</string>
     <string name="ace_source_unavailable">Ace Stream не получил данные об эфире. Можно повторить или выбрать другой вариант.</string>
     <string name="ace_no_video">Видео не загрузилось. Можно повторить или выбрать другой вариант.</string>

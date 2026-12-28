@@ -32,7 +32,7 @@ class AcePlaybackActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var overlay: LinearLayout
     private lateinit var retry: Button
-    private var premiumRequired = false
+    private var chooseAnother = false
     private val main = Handler(Looper.getMainLooper())
     private var session: AcePlaybackSession? = null
     private var enginePort: Int? = null
@@ -56,17 +56,17 @@ class AcePlaybackActivity : Activity() {
         status = TvChrome.label(this, getString(R.string.p2p_engine_loading), 20f)
         retry = TvChrome.action(this, getString(R.string.ace_retry_playback), true).apply {
             visibility = View.GONE
-            setOnClickListener { if (premiumRequired) finish() else play(source) }
+            setOnClickListener { if (chooseAnother) finish() else play(source) }
         }
         val inset = TvChrome.dp(this, 24)
         overlay = TvChrome.panel(this).apply {
-            addView(status)
+            addView(status, LinearLayout.LayoutParams(-1, -2))
             addView(retry, LinearLayout.LayoutParams(-2, -2).apply { topMargin = TvChrome.dp(this@AcePlaybackActivity, 12) })
         }
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(video, FrameLayout.LayoutParams(-1, -1))
-            addView(this@AcePlaybackActivity.overlay, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            addView(this@AcePlaybackActivity.overlay, FrameLayout.LayoutParams(-1, -2, Gravity.TOP or Gravity.START).apply {
                 setMargins(inset, inset, inset, inset)
             })
         })
@@ -91,7 +91,7 @@ class AcePlaybackActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (!::video.isInitialized) return
+        if (!::video.isInitialized || chooseAnother) return
         val preparedSession = IntentCompat.getSerializableExtra(intent, EXTRA_SESSION, AcePlaybackSession::class.java)
         intent.removeExtra(EXTRA_SESSION)
         play(playbackSource, preparedSession)
@@ -118,6 +118,7 @@ class AcePlaybackActivity : Activity() {
             val response = runCatching { reusable ?: AcePlaybackSession.open(port, source) }.getOrElse { error ->
                 val message = when (error) {
                     is AcePlaybackSession.PremiumRequired -> R.string.ace_premium_required
+                    is AcePlaybackSession.ContentUnavailable -> R.string.ace_content_unavailable
                     is ConnectException -> R.string.ace_engine_connection_lost
                     is SocketTimeoutException -> R.string.ace_source_timeout
                     else -> R.string.ace_source_unavailable
@@ -160,8 +161,9 @@ class AcePlaybackActivity : Activity() {
         main.removeCallbacks(firstFrameTimeout)
         overlay.visibility = View.VISIBLE
         status.setText(message)
-        premiumRequired = message == R.string.ace_premium_required
-        retry.setText(if (premiumRequired) R.string.ace_choose_source else R.string.ace_retry_playback)
+        chooseAnother = message == R.string.ace_premium_required || message == R.string.ace_content_unavailable
+        if (chooseAnother) setResult(if (message == R.string.ace_premium_required) RESULT_PREMIUM else RESULT_UNAVAILABLE)
+        retry.setText(if (chooseAnother) R.string.ace_choose_source else R.string.ace_retry_playback)
         retry.visibility = View.VISIBLE
         retry.requestFocus()
     }
@@ -186,6 +188,8 @@ class AcePlaybackActivity : Activity() {
     }
 
     companion object {
+        internal const val RESULT_PREMIUM = RESULT_FIRST_USER
+        internal const val RESULT_UNAVAILABLE = RESULT_FIRST_USER + 1
         private const val TAG = "AcePlayback"
         const val EXTRA_CONTENT_ID = "com.airtv.receiver.CONTENT_ID"
         private const val EXTRA_INFOHASH = "com.airtv.receiver.ACE_INFOHASH"

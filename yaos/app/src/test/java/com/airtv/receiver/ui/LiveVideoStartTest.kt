@@ -4,6 +4,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LiveVideoStartTest {
+    @Test fun okkoOn32BitUsesHardwareTextureWithSoftwareRecovery() {
+        val modes = LiveVideoOutput.order(tvCrate = true, is64Bit = false, okko = true)
+        assertEquals(LiveVideoOutput.HARDWARE_TEXTURE, modes.first())
+        assertEquals(LiveVideoOutput.FFMPEG, modes[1])
+    }
+
+    @Test fun sustainedDropsReduceSoftwareResolutionButAnIsolatedBurstDoesNot() {
+        val quality = SoftwareVideoQuality()
+        quality.dropped(10, 1000)
+        quality.dropped(10, 9000)
+        quality.dropped(10, 1500)
+        assertEquals(1080, quality.height)
+        quality.dropped(12, 2000)
+        assertEquals(720, quality.height)
+        repeat(5) { quality.dropped(10, 1500) }
+        assertEquals(540, quality.height)
+    }
+
     @Test
     fun `32 bit TVCrate tries software before either platform output`() {
         val outputs = LiveVideoOutput.order(tvCrate = true, is64Bit = false)
