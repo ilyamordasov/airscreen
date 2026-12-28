@@ -38,12 +38,43 @@ internal object LordFilm {
     fun isEpisode(url: String): Boolean = embedPattern.matches(url.substringBefore('?')) &&
         url.substringAfter('?', "").matches(Regex("""season=\d+&episode=\d+"""))
 
+    @Volatile private var guestHash: String? = null
+    private fun guest(html: String) = Regex("""var dle_login_hash\s*=\s*'([^']+)'""").find(html)?.groupValues?.get(1)
+
+    private fun suggestions(query: String): Page {
+        val hash = guestHash ?: guest(fetch(Request.Builder().url(HOME)).toString(Charsets.UTF_8))
+            ?: throw IOException("Missing search session")
+        val response = fetch(Request.Builder().url("${HOME}engine/ajax/controller.php?mod=search")
+            .header("Referer", HOME)
+            .post(FormBody.Builder().add("query", query).add("user_hash", hash).build()))
+        val html = response.toString(Charsets.UTF_8)
+        if (html.contains("сессия истекла")) {
+            guestHash = null
+            throw IOException("Search session expired")
+        }
+        return parseSuggestions(html, query)
+    }
+
+    fun parseSuggestions(html: String, query: String): Page {
+        val results = Jsoup.parse(html, HOME).select("a.fs-result").mapNotNull { item ->
+            val url = item.absUrl("href")
+            val title = item.selectFirst(".fs-result__title")?.text() ?: return@mapNotNull null
+            if (!pagePattern.matches(url)) return@mapNotNull null
+            Series(url, title, item.selectFirst("img")?.absUrl("src").orEmpty(),
+                item.select(".fs-result__meta").text(), "")
+        }.distinctBy { it.url }.sortedByDescending { it.title.contains(query, ignoreCase = true) }
+        return Page(results, false)
+    }
+
     fun catalogue(query: String, page: Int): Page {
         require(page > 0)
+        if (query.length == 3) return suggestions(query)
         val request = Request.Builder().url(if (page == 1 || query.isNotEmpty()) HOME else "${HOME}page/$page/")
         if (query.isNotEmpty()) request.post(FormBody.Builder().add("do", "search")
             .add("subaction", "search").add("story", query).add("search_start", page.toString()).build())
-        return parsePage(fetch(request).toString(Charsets.UTF_8), page)
+        val html = fetch(request).toString(Charsets.UTF_8)
+        guest(html)?.let { guestHash = it }
+        return parsePage(html, page)
     }
 
     fun parsePage(html: String, page: Int): Page {
@@ -93,13 +124,21 @@ internal object LordFilm {
     }
 
     fun cover(url: String): ByteArray {
-        require(url.startsWith(HOME + "uploads/"))
-        return fetch(Request.Builder().url(url))
+        val secure = url.replaceFirst("http://st.kp.yandex.net/", "https://st.kp.yandex.net/")
+        require(secure.startsWith(HOME + "uploads/") || secure.startsWith("https://st.kp.yandex.net/images/film_iphone/"))
+        return fetch(Request.Builder().url(secure))
     }
 
     private fun fetch(builder: Request.Builder): ByteArray {
         val request = builder.header("User-Agent", "Mozilla/5.0").build()
         return client.newCall(request).execute().use { response ->
+            if (response.isRedirect && request.url.host == "st.kp.yandex.net") {
+                val target = response.header("Location").orEmpty()
+                if (target.startsWith("https://avatars.mds.yandex.net/get-kinopoisk-image/")) {
+                    response.close()
+                    return fetch(Request.Builder().url(target))
+                }
+            }
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body ?: throw IOException("Empty response")
             if (body.source().request(4_194_305L)) throw IOException("Response too large")

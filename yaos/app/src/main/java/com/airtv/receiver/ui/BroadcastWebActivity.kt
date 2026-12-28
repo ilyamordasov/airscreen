@@ -45,10 +45,18 @@ class BroadcastWebActivity : Activity() {
     }
     private var tvPlayer = false
     private var seriesPlayer = false
+    private var preparingSeries = false
+    private var reportedHeight = 0
     private val playerControls = object : Runnable {
         override fun run() {
             if (!seriesPlayer || isFinishing || isDestroyed) return
-            web.evaluateJavascript(SERIES_CONTROLS, null)
+            web.evaluateJavascript(SERIES_CONTROLS) { value ->
+                val height = value.toIntOrNull() ?: return@evaluateJavascript
+                if (height > 0 && reportedHeight != height) {
+                    reportedHeight = height
+                    android.util.Log.i("LordFilm", "Decoded video height: $height")
+                }
+            }
             main.postDelayed(this, 1_000)
         }
     }
@@ -82,6 +90,12 @@ class BroadcastWebActivity : Activity() {
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (!preparingSeries || isDestroyed || isFinishing) return
+                    preparingSeries = false
+                    view.loadUrl(pageUrl, mapOf("Referer" to requireNotNull(referer)))
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                     tvPlayer && request.isForMainFrame && request.url.toString() != pageUrl
 
@@ -150,7 +164,12 @@ class BroadcastWebActivity : Activity() {
         }
         root.addView(pointer, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.LEFT))
         setContentView(root)
-        if (seriesPlayer) web.loadUrl(pageUrl, mapOf("Referer" to requireNotNull(referer)))
+        if (seriesPlayer) {
+            // Venom reads the origin's saved quality synchronously when it builds the source.
+            preparingSeries = true
+            web.loadDataWithBaseURL(pageUrl, """<script>localStorage.setItem('player.quality','1080')</script>""",
+                "text/html", "UTF-8", null)
+        }
         else web.loadUrl(pageUrl)
         if (tvPlayer) {
             toolbar.visibility = View.GONE
@@ -259,6 +278,7 @@ class BroadcastWebActivity : Activity() {
         when {
             pointerMode -> setPointerMode(false)
             fullScreenView != null -> hideFullScreenVideo()
+            seriesPlayer -> finish()
             ::web.isInitialized && web.canGoBack() -> web.goBack()
             else -> super.onBackPressed()
         }
@@ -320,6 +340,7 @@ class BroadcastWebActivity : Activity() {
                         b.offsetWidth && b.offsetHeight && getComputedStyle(b).visibility === 'visible';
                 });
                 if (skip) skip.click();
+                return video ? video.videoHeight : 0;
             })();
         """
         const val EXTRA_URL = "broadcast_url"

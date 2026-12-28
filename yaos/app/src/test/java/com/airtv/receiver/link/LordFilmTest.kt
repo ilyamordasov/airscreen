@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LordFilmTest {
+    @Test fun shortSearchRanksTitleMatchesAndRejectsExternalLinks() {
+        val card = """<a class="fs-result" href="https://show.lordfilm4.my/"><img src="/uploads/a.webp">
+            <div class="fs-result__title">Dexter</div></a>"""
+        val result = LordFilm.parseSuggestions(card.replace("Dexter", "Other").replace("show.", "other.") +
+            card + card + card.replace("show.lordfilm4.my", "another.test"), "dex")
+        assertEquals(listOf("Dexter", "Other"), result.shows.map { it.title })
+        assertFalse(result.hasNext)
+    }
+
     @Test fun catalogueIncludesSeriesOnlyAndResolvesCover() {
         val card = """<div class="item"><div class="item__img"><img src="/uploads/a.webp"></div>
             <a class="item__title" href="https://show.lordfilm4.my/">Title</a>
