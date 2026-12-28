@@ -164,9 +164,9 @@ VLESS-узел с TCP/Reality/TLS или WebSocket; нестандартные �
 | --- | --- |
 | JDK | 17 |
 | Gradle | 8.7 (wrapper включён) |
-| Android Gradle Plugin | 8.4.2 |
-| Kotlin | 1.9.24 |
-| compileSdk / targetSdk | 34 / 34 |
+| Android Gradle Plugin | 8.6.1 |
+| Kotlin | 2.1.21 |
+| compileSdk / targetSdk | 35 / 34 |
 | minSdk | 24 |
 | Android Build Tools | 34.0.0 |
 | NDK | 26.1.10909125 |

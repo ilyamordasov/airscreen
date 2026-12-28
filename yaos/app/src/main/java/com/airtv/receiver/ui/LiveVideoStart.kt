@@ -1,6 +1,6 @@
 package com.airtv.receiver.ui
 
-internal class LiveVideoStart(private val compatibility: Boolean) {
+internal class LiveVideoStart(private val lastOutput: Boolean) {
     enum class Action { NONE, SWITCH_OUTPUT, SITE_PLAYER }
 
     private var hasFrame = false
@@ -23,7 +23,7 @@ internal class LiveVideoStart(private val compatibility: Boolean) {
 
     fun timeout(isPlaying: Boolean): Action = when {
         !isPlaying || (hasFrame && blackSamples < 3) -> Action.NONE
-        compatibility -> Action.SITE_PLAYER
+        lastOutput -> Action.SITE_PLAYER
         else -> Action.SWITCH_OUTPUT
     }
 }

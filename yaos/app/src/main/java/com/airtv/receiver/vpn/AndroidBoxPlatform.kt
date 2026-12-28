@@ -15,7 +15,7 @@ import java.net.NetworkInterface as JavaNetworkInterface
 
 internal open class AndroidBoxPlatform(context: Context) : PlatformInterface, CommandServerHandler {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
-    private var networkListener: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkListener: ConnectivityManager.NetworkCallback? = null
 
     override fun openTun(options: TunOptions): Int = error("TUN unavailable")
     override fun autoDetectInterfaceControl(fd: Int) = Unit
@@ -66,43 +66,112 @@ internal open class AndroidBoxPlatform(context: Context) : PlatformInterface, Co
         }
     }
 
+    protected open fun onNetworkChange(action: NetworkHandover.Action) = Unit
+
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        fun update(network: Network?, properties: LinkProperties?) {
-            val name = properties?.interfaceName.orEmpty()
-            val index = runCatching { JavaNetworkInterface.getByName(name)?.index }.getOrNull() ?: -1
-            val metered = network?.let { connectivity.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false } ?: false
-            listener.updateDefaultInterface(name, index, metered, false)
-        }
+        val main = Handler(Looper.getMainLooper())
+        val handover = NetworkHandover()
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-        val active = connectivity.activeNetwork?.takeIf {
-            connectivity.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true
-        }
         val callback = object : ConnectivityManager.NetworkCallback() {
-            private var current = active
+            private var current: Network? = null
+            private var metered = false
+            private var properties: LinkProperties? = null
 
-            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-                current = network
-                update(network, properties)
+            private fun publish(network: Network, link: LinkProperties) {
+                val name = link.interfaceName ?: return
+                val index = runCatching { JavaNetworkInterface.getByName(name)?.index }.getOrNull() ?: return
+                val addresses = link.linkAddresses.mapNotNull { it.address.hostAddress }.toSet()
+                if (index <= 0 || addresses.isEmpty()) return
+                val action = handover.ready(network.networkHandle, name, index, addresses)
+                // Forward DNS and metering changes even when playback can stay on the same route.
+                listener.updateDefaultInterface(name, index, metered, false)
+                if (action != NetworkHandover.Action.IGNORE) onNetworkChange(action)
+            }
+
+            fun select(network: Network) {
+                if (network != current) {
+                    current = network
+                    properties = null
+                    metered = false
+                }
+                handover.available(network.networkHandle)
+            }
+
+            override fun onAvailable(network: Network) {
+                main.post {
+                    if (networkListener !== this) return@post
+                    select(network)
+                    // Before Android 8 an initial link-properties callback is not guaranteed.
+                    if (Build.VERSION.SDK_INT < 26) {
+                        properties = connectivity.getLinkProperties(network)
+                        properties?.let { publish(network, it) }
+                    }
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                main.post {
+                    if (networkListener !== this || current != network) return@post
+                    val action = handover.validation(network.networkHandle,
+                        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                    if (action != NetworkHandover.Action.IGNORE) onNetworkChange(action)
+                    val next = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    if (metered != next) {
+                        metered = next
+                        properties?.let { publish(network, it) }
+                    }
+                }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
+                main.post {
+                    if (networkListener !== this || current != network) return@post
+                    properties = link
+                    publish(network, link)
+                }
             }
 
             override fun onLost(network: Network) {
-                if (network != current) return
-                current = null
-                update(null, null)
+                main.post {
+                    if (networkListener !== this || handover.lost(network.networkHandle) != NetworkHandover.Action.OFFLINE) return@post
+                    current = null
+                    properties = null
+                    listener.updateDefaultInterface("", -1, false, false)
+                    onNetworkChange(NetworkHandover.Action.OFFLINE)
+                }
+            }
+
+            fun initialize(network: Network?) {
+                if (network != null) {
+                    select(network)
+                    val capabilities = connectivity.getNetworkCapabilities(network)
+                    metered = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+                    handover.validation(network.networkHandle,
+                        capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+                    val link = connectivity.getLinkProperties(network)
+                    if (link != null) {
+                        properties = link
+                        publish(network, link)
+                        return
+                    }
+                }
+                listener.updateDefaultInterface("", -1, false, false)
             }
         }
-        update(active, active?.let(connectivity::getLinkProperties))
-        when {
-            Build.VERSION.SDK_INT >= 31 -> connectivity.registerBestMatchingNetworkCallback(
-                request, callback, Handler(Looper.getMainLooper()),
-            )
-            Build.VERSION.SDK_INT >= 28 -> connectivity.requestNetwork(request, callback)
-            else -> connectivity.registerDefaultNetworkCallback(callback)
-        }
+        callback.initialize(connectivity.activeNetwork?.takeIf {
+            val capabilities = connectivity.getNetworkCapabilities(it)
+            capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        })
         networkListener = callback
+        if (Build.VERSION.SDK_INT >= 31) {
+            connectivity.registerBestMatchingNetworkCallback(request, callback, main)
+        } else {
+            connectivity.requestNetwork(request, callback)
+        }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
@@ -110,8 +179,9 @@ internal open class AndroidBoxPlatform(context: Context) : PlatformInterface, Co
     }
 
     fun closeMonitor() {
-        networkListener?.let { connectivity.unregisterNetworkCallback(it) }
+        val callback = networkListener ?: return
         networkListener = null
+        connectivity.unregisterNetworkCallback(callback)
     }
 
     override fun serviceReload() = Unit

@@ -40,6 +40,10 @@ class FreeCastVpnService : VpnService() {
             override fun autoDetectInterfaceControl(fd: Int) {
                 check(protect(fd)) { "Unable to route socket outside the VPN" }
             }
+            override fun onNetworkChange(action: NetworkHandover.Action) {
+                if (action == NetworkHandover.Action.INITIAL) return
+                handleNetworkChange(action)
+            }
             override fun serviceStop() {
                 main.post {
                     if (activeService === this@FreeCastVpnService && !stopping) stopTunnel(State.FAILED)
@@ -47,6 +51,10 @@ class FreeCastVpnService : VpnService() {
             }
         }
     }
+    private var routeRevision = 0L
+    private var resetPending = false
+    private var refreshAfterRestart = false
+    private var recovery: Runnable? = null
     private var started = false
     @Volatile private var stopping = false
     @Volatile private var destroyed = false
@@ -73,6 +81,8 @@ class FreeCastVpnService : VpnService() {
             stopTunnel(State.NO_PROFILE)
             return
         }
+        routeRevision = 0
+        resetPending = false
         connectionState = State.CONNECTING
         worker.execute {
             if (destroyed || stopping) return@execute
@@ -84,7 +94,12 @@ class FreeCastVpnService : VpnService() {
                 next.startOrReloadService(BoxConfig.create(profile), OverrideOptions().apply {
                     includePackage = StringList(listOf(packageName))
                 })
-                main.post { if (!destroyed && !stopping) connectionState = State.CONNECTED }
+                main.post {
+                    if (!destroyed && !stopping && routeRevision == 0L) {
+                        connectionState = State.CONNECTED
+                        if (refreshAfterRestart) notifyRouteReady()
+                    }
+                }
             } catch (error: Exception) {
                 Log.w(TAG, "VPN startup failed (${error.javaClass.simpleName})")
                 main.post {
@@ -94,6 +109,46 @@ class FreeCastVpnService : VpnService() {
                 }
             }
         }
+    }
+
+    @MainThread
+    private fun handleNetworkChange(action: NetworkHandover.Action) {
+        if (stopping || destroyed || activeService !== this) return
+        val revision = ++routeRevision
+        recovery?.let { main.removeCallbacks(it) }
+        connectionState = State.CONNECTING
+        Log.i(TAG, "Underlying network change: $action")
+        if (action == NetworkHandover.Action.OFFLINE) return
+        resetPending = resetPending || action == NetworkHandover.Action.RESET
+        // Coalesce link updates while Android assigns addresses and libbox updates the interface.
+        val settle = Runnable {
+            if (stopping || destroyed || revision != routeRevision) return@Runnable
+            val reset = resetPending
+            resetPending = false
+            worker.execute {
+                if (stopping || destroyed) return@execute
+                val core = command ?: return@execute
+                val failure = if (reset) runCatching { core.resetNetwork() }.exceptionOrNull() else null
+                main.post {
+                    if (stopping || destroyed || activeService !== this || revision != routeRevision) return@post
+                    if (failure != null) {
+                        Log.w(TAG, "Network reset failed (${failure.javaClass.simpleName})")
+                        refreshAfterRestart = true
+                        restart(this)
+                        return@post
+                    }
+                    connectionState = State.CONNECTED
+                    notifyRouteReady()
+                }
+            }
+        }
+        recovery = settle
+        main.postDelayed(settle, 1_000)
+    }
+
+    private fun notifyRouteReady() {
+        refreshAfterRestart = false
+        routeListeners.toList().forEach { it() }
     }
 
     override fun onDestroy() {
@@ -107,6 +162,9 @@ class FreeCastVpnService : VpnService() {
     private fun stopTunnel(finalState: State = State.OFF) {
         if (!started || stopping) return
         stopping = true
+        recovery?.let { main.removeCallbacks(it) }
+        recovery = null
+        ++routeRevision
         connectionState = State.STOPPING
         worker.execute {
             val oldCore = command
@@ -189,6 +247,11 @@ class FreeCastVpnService : VpnService() {
         private const val TAG = "FreeCastVpnService"
         private val main = Handler(Looper.getMainLooper())
         private val worker = Executors.newSingleThreadExecutor { Thread(it, "freecast-vpn") }
+        private val routeListeners = mutableSetOf<() -> Unit>()
+
+        @MainThread internal fun observeRoute(listener: () -> Unit) { routeListeners.add(listener) }
+        @MainThread internal fun forgetRoute(listener: () -> Unit) { routeListeners.remove(listener) }
+
         private var activeService: FreeCastVpnService? = null
         private var pendingConnection: Any? = null
         private var connectionRequest = 0L

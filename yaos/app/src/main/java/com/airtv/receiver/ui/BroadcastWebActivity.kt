@@ -22,6 +22,7 @@ import com.airtv.receiver.R
 import com.airtv.receiver.link.MediaCandidate
 import com.airtv.receiver.link.SharedPage
 import com.airtv.receiver.link.TvCrateResolver
+import com.airtv.receiver.vpn.FreeCastVpnService
 import org.json.JSONTokener
 import kotlin.math.roundToInt
 
@@ -38,6 +39,9 @@ class BroadcastWebActivity : Activity() {
     private var fullScreenCallback: WebChromeClient.CustomViewCallback? = null
     private var previousSystemUi = 0
     private var pageUrl = ""
+    private val routeChanged: () -> Unit = {
+        if (tvPlayer && !isFinishing && !isDestroyed) web.reload()
+    }
     private var tvPlayer = false
     private var discovering = false
     private var launched = false
@@ -247,6 +251,7 @@ class BroadcastWebActivity : Activity() {
     }
 
     override fun onStop() {
+        FreeCastVpnService.forgetRoute(routeChanged)
         if (tvPlayer) {
             web.evaluateJavascript("var videoElement = document.querySelector('video'); if (videoElement) videoElement.pause()", null)
             web.onPause()
@@ -256,7 +261,10 @@ class BroadcastWebActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (tvPlayer) web.onResume()
+        if (tvPlayer) {
+            web.onResume()
+            FreeCastVpnService.observeRoute(routeChanged)
+        }
     }
 
     override fun onDestroy() {

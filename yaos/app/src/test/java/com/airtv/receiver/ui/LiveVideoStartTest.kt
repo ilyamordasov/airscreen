@@ -5,15 +5,28 @@ import org.junit.Test
 
 class LiveVideoStartTest {
     @Test
+    fun `32 bit TVCrate tries software before either platform output`() {
+        val outputs = LiveVideoOutput.order(tvCrate = true, is64Bit = false)
+        assertEquals(listOf(LiveVideoOutput.FFMPEG, LiveVideoOutput.SURFACE, LiveVideoOutput.TEXTURE), outputs)
+    }
+
+    @Test
+    fun `other streams keep platform playback and 64 bit TVCrate retains a software fallback`() {
+        assertEquals(listOf(LiveVideoOutput.SURFACE), LiveVideoOutput.order(tvCrate = false, is64Bit = false))
+        assertEquals(listOf(LiveVideoOutput.SURFACE, LiveVideoOutput.TEXTURE, LiveVideoOutput.FFMPEG),
+            LiveVideoOutput.order(tvCrate = true, is64Bit = true))
+    }
+
+    @Test
     fun `an unreadable frame alone does not force a restart`() {
-        val start = LiveVideoStart(compatibility = false)
+        val start = LiveVideoStart(lastOutput = false)
         start.rendered()
         assertEquals(LiveVideoStart.Action.NONE, start.timeout(isPlaying = true))
     }
 
     @Test
     fun `a reported frame does not hide a sustained black picture`() {
-        val start = LiveVideoStart(compatibility = false)
+        val start = LiveVideoStart(lastOutput = false)
         start.rendered()
         repeat(3) { start.sample(IntArray(144) { 0xff000000.toInt() }) }
         assertEquals(LiveVideoStart.Action.SWITCH_OUTPUT, start.timeout(isPlaying = true))
@@ -21,7 +34,7 @@ class LiveVideoStartTest {
 
     @Test
     fun `a brief fade or dark letterbox cannot interrupt visible video`() {
-        val start = LiveVideoStart(compatibility = true)
+        val start = LiveVideoStart(lastOutput = true)
         start.rendered()
         repeat(2) { start.sample(IntArray(144)) }
         start.sample(IntArray(144) { if (it in 50..90) 0xff234522.toInt() else 0 })
@@ -30,8 +43,8 @@ class LiveVideoStartTest {
     }
 
     @Test
-    fun `persistent black video in compatibility mode reaches the site player`() {
-        val start = LiveVideoStart(compatibility = true)
+    fun `persistent black video on the last output reaches the site player`() {
+        val start = LiveVideoStart(lastOutput = true)
         start.rendered()
         repeat(3) { start.sample(IntArray(144) { 0xff050505.toInt() }) }
         assertEquals(LiveVideoStart.Action.SITE_PLAYER, start.timeout(isPlaying = true))
@@ -39,14 +52,14 @@ class LiveVideoStartTest {
 
     @Test
     fun `a pause or buffering does not trigger a restart`() {
-        val start = LiveVideoStart(compatibility = false)
+        val start = LiveVideoStart(lastOutput = false)
         assertEquals(LiveVideoStart.Action.NONE, start.timeout(isPlaying = false))
         assertEquals(LiveVideoStart.Action.SWITCH_OUTPUT, start.timeout(isPlaying = true))
     }
 
     @Test
     fun `audio without a picture cannot loop through recovery`() {
-        val start = LiveVideoStart(compatibility = true)
+        val start = LiveVideoStart(lastOutput = true)
         assertEquals(LiveVideoStart.Action.SITE_PLAYER, start.timeout(isPlaying = true))
     }
 }

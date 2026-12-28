@@ -71,7 +71,10 @@ class StreamPlaybackActivity : Activity() {
     private var sourcePage: String? = null
     private var tvCratePage: String? = null
     private var currentStream: TvCrateStream? = null
-    private var compatibility = false
+    private lateinit var outputs: List<LiveVideoOutput>
+    private var outputIndex = 0
+    private val output get() = outputs[outputIndex]
+    private val lastOutput get() = outputIndex == outputs.lastIndex
     private var frameTimeout: Runnable? = null
     private var pictureSample: Runnable? = null
     private var resumePosition = 0L
@@ -80,6 +83,12 @@ class StreamPlaybackActivity : Activity() {
     private var vpnPermissionRequested = false
     private var vpnPermissionPending = false
     private var revealKeyCode = KeyEvent.KEYCODE_UNKNOWN
+    private val routeChanged: () -> Unit = {
+        if (active && tvCratePage != null && !isFinishing && !isDestroyed) {
+            automaticRecoveryUsed = false
+            resolveTvCrate(fresh = true, silent = player?.isPlaying == true)
+        }
+    }
     private val refreshStream = Runnable {
         if (active && tvCratePage != null) resolveTvCrate(fresh = true, silent = true)
     }
@@ -92,6 +101,7 @@ class StreamPlaybackActivity : Activity() {
         if (directMediaUrl == null && tvCratePage == null) { finish(); return }
         enterFullscreen()
 
+        outputs = LiveVideoOutput.order(tvCratePage != null, android.os.Process.is64Bit())
         playerView = createPlayerView()
         status = TvChrome.label(this, "Подключаемся к видеопотоку…", 20f).apply {
             val inset = TvChrome.dp(this@StreamPlaybackActivity, 16)
@@ -151,9 +161,11 @@ class StreamPlaybackActivity : Activity() {
     }
 
     private fun createPlayerView(parent: FrameLayout? = null): PlayerView {
-        val view = if (compatibility) {
-            layoutInflater.inflate(R.layout.player_compatibility, parent, false) as PlayerView
-        } else PlayerView(this)
+        val view = when (output) {
+            LiveVideoOutput.SURFACE -> PlayerView(this)
+            LiveVideoOutput.TEXTURE -> layoutInflater.inflate(R.layout.player_compatibility, parent, false) as PlayerView
+            LiveVideoOutput.FFMPEG -> layoutInflater.inflate(R.layout.player_software, parent, false) as PlayerView
+        }
         return view.apply {
             // The parent is already black. A stale Media3 shutter must not cover the live surface.
             if (tvCratePage != null) setShutterBackgroundColor(Color.TRANSPARENT)
@@ -175,10 +187,12 @@ class StreamPlaybackActivity : Activity() {
         val parent = playerView.parent as FrameLayout
         player?.let { resumePlayback = it.playWhenReady }
         releasePlayer()
+        playerView.onPause()
         parent.removeView(playerView)
-        compatibility = !compatibility
+        outputIndex = (outputIndex + 1) % outputs.size
         playerView = createPlayerView(parent)
         parent.addView(playerView, 0, FrameLayout.LayoutParams(-1, -1))
+        playerView.onResume()
         play(stream.mediaUrl, stream)
     }
 
@@ -223,9 +237,12 @@ class StreamPlaybackActivity : Activity() {
         super.onStart()
         if (!::playerView.isInitialized) return
         active = true
+        playerView.onResume()
         automaticRecoveryUsed = false
-        if (tvCratePage != null) resolveTvCrate(fresh = false)
-        else directMediaUrl?.let { play(it) }
+        if (tvCratePage != null) {
+            FreeCastVpnService.observeRoute(routeChanged)
+            resolveTvCrate(fresh = false)
+        } else directMediaUrl?.let { play(it) }
     }
 
     override fun onResume() {
@@ -350,7 +367,12 @@ class StreamPlaybackActivity : Activity() {
         player?.let { resumePlayback = it.playWhenReady }
         releasePlayer()
         currentStream = stream
-        showLoading(if (compatibility) getString(R.string.stream_compatibility) else "Подключаемся к видеопотоку…")
+        Log.i(TAG, "Starting video (output=$output)")
+        showLoading(when (output) {
+            LiveVideoOutput.FFMPEG -> getString(R.string.stream_software)
+            LiveVideoOutput.TEXTURE -> getString(R.string.stream_compatibility)
+            LiveVideoOutput.SURFACE -> "Подключаемся к видеопотоку…"
+        })
         val http = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
@@ -358,8 +380,9 @@ class StreamPlaybackActivity : Activity() {
             http.setUserAgent(TvCrateResolver.USER_AGENT)
                 .setDefaultRequestProperties(stream.requestHeaders)
         }
-        val renderers = DefaultRenderersFactory(this).setEnableDecoderFallback(true)
-        if (compatibility) {
+        val factory = if (output == LiveVideoOutput.FFMPEG) SoftwareVideoRenderers(this) else DefaultRenderersFactory(this)
+        val renderers = factory.setEnableDecoderFallback(true)
+        if (output == LiveVideoOutput.TEXTURE) {
             renderers.setMediaCodecSelector { mime, secure, tunneling ->
                 val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
                 if (MimeTypes.isVideo(mime)) codecs.sortedByDescending { it.softwareOnly } else codecs
@@ -368,10 +391,15 @@ class StreamPlaybackActivity : Activity() {
         val next = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .build()
+        if (output == LiveVideoOutput.FFMPEG) {
+            // Prefer a lower rendition on low-power TVs, keeping single-rendition HD streams playable.
+            next.trackSelectionParameters = next.trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(1280, 720).build()
+        }
         player = next
         playerView.player = next
         playerView.useController = true
-        val start = LiveVideoStart(compatibility)
+        val start = LiveVideoStart(lastOutput)
         if (stream != null) {
             pictureSample = Runnable {
                 if (player === next && active && next.isPlaying) {
@@ -411,7 +439,7 @@ class StreamPlaybackActivity : Activity() {
             override fun onRenderedFirstFrame() {
                 if (player !== next || !active) return
                 start.rendered()
-                Log.i(TAG, "First frame (compatibility=$compatibility, height=${next.videoSize.height})")
+                Log.i(TAG, "First frame (output=$output, height=${next.videoSize.height})")
                 status.visibility = View.GONE
             }
 
@@ -430,7 +458,7 @@ class StreamPlaybackActivity : Activity() {
                 clearFrameTimeout()
                 if (stream != null && error.errorCode in
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED..PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
-                    if (compatibility) openSitePlayer(stream) else switchOutput(stream)
+                    if (lastOutput) openSitePlayer(stream) else switchOutput(stream)
                 } else if (tvCratePage != null && !automaticRecoveryUsed && isExpiredResponse(error)) {
                     // One automatic recovery per playback attempt, so unavailable sources cannot loop.
                     automaticRecoveryUsed = true
@@ -541,6 +569,7 @@ class StreamPlaybackActivity : Activity() {
     }
 
     override fun onStop() {
+        FreeCastVpnService.forgetRoute(routeChanged)
         active = false
         revealKeyCode = KeyEvent.KEYCODE_UNKNOWN
         ++generation
@@ -552,6 +581,7 @@ class StreamPlaybackActivity : Activity() {
             resumePosition = it.currentPosition
         }
         releasePlayer()
+        if (::playerView.isInitialized) playerView.onPause()
         super.onStop()
     }
 
