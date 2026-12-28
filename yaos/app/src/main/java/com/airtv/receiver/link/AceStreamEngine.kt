@@ -29,6 +29,8 @@ internal object AceStreamEngine {
     private const val HOST = "127.0.0.1"
     private const val EXTERNAL_PORT = 6878
     private const val TAG = "EmbeddedAceStream"
+    // Match the native libraries selected by Android, including 32-bit Android on ARM64 chips.
+    private val abi = if (Process.is64Bit()) "arm64-v8a" else "armeabi-v7a"
     private val preparation = Any()
     private val lifecycle = Any()
     private var generation = 0L
@@ -138,8 +140,8 @@ internal object AceStreamEngine {
             put("getDeviceProductName", Build.PRODUCT)
             put("getDeviceModel", Build.MODEL)
             put("getDeviceManufacturer", Build.MANUFACTURER)
-            put("getArch", "arm64-v8a")
-            put("getDeviceABI", "arm64-v8a")
+            put("getArch", abi)
+            put("getDeviceABI", abi)
             put("getRAMSize", memory.totalMem)
             put("getMaxMemory", Runtime.getRuntime().maxMemory())
             put("getTotalMemory", Runtime.getRuntime().totalMemory())
@@ -155,7 +157,7 @@ internal object AceStreamEngine {
 
     private fun prepare(context: Context): File {
         val runtime = File(context.filesDir, "ace-runtime-3.1.80")
-        val marker = File(runtime, ".ready")
+        val marker = File(runtime, ".ready-$abi")
         if (!marker.isFile) {
             extract(context, runtime)
             check(marker.createNewFile())
@@ -170,7 +172,7 @@ internal object AceStreamEngine {
         runtime.deleteRecursively()
         check(runtime.mkdirs()) { "Could not prepare Ace Stream files" }
         val prefix = runtime.canonicalPath + File.separator
-        for (archive in listOf("arm64-v8a_private_py.zip", "arm64-v8a_private_res.zip")) {
+        for (archive in listOf("${abi}_private_py.zip", "${abi}_private_res.zip")) {
             ZipInputStream(context.assets.open("ace-runtime/$archive").buffered()).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break

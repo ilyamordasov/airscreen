@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the ARM64 Ace Stream payload for a local AirScreen debug APK."""
+"""Run once per pinned ARM APK with the same output directory before a local release."""
 
 import argparse
 import hashlib
@@ -8,9 +8,10 @@ from pathlib import Path
 import zipfile
 
 
-ENGINE_SHA256 = "a8bd48347cad2a52381da5131c315a129399c1d414b169bf301dd516df775784"
-PYTHON_ARCHIVE = "arm64-v8a_private_py.zip"
-ENGINE_ARCHIVE = "arm64-v8a_private_res.zip"
+ABI_BY_SHA256 = {
+    "a8bd48347cad2a52381da5131c315a129399c1d414b169bf301dd516df775784": "arm64-v8a",
+    "c2fdeaf198634e0abfed55560d06dbe969b0f88cd4c5e7efa75382ccdf7bbbd5": "armeabi-v7a",
+}
 
 
 def prepare(apk: Path, output: Path) -> None:
@@ -18,17 +19,18 @@ def prepare(apk: Path, output: Path) -> None:
         digest = hashlib.sha256()
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
-    if digest.hexdigest() != ENGINE_SHA256:
-        raise ValueError("Expected the pinned Ace Stream Engine 3.1.80.0 ARM64 APK")
+    abi = ABI_BY_SHA256.get(digest.hexdigest())
+    if not abi:
+        raise ValueError("Expected a pinned Ace Stream Engine 3.1.80.0 ARM APK")
 
     assets = output / "assets" / "ace-runtime"
-    libraries = output / "jniLibs" / "arm64-v8a"
+    libraries = output / "jniLibs" / abi
     assets.mkdir(parents=True, exist_ok=True)
     libraries.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(apk) as engine:
-        python = engine.read(f"assets/engine/{PYTHON_ARCHIVE}")
-        (assets / PYTHON_ARCHIVE).write_bytes(python)
-        (assets / ENGINE_ARCHIVE).write_bytes(engine.read(f"assets/engine/{ENGINE_ARCHIVE}"))
+        python = engine.read(f"assets/engine/{abi}_private_py.zip")
+        (assets / f"{abi}_private_py.zip").write_bytes(python)
+        (assets / f"{abi}_private_res.zip").write_bytes(engine.read(f"assets/engine/{abi}_private_res.zip"))
         with zipfile.ZipFile(io.BytesIO(python)) as runtime:
             # Android installs this PIE executable in its read-only native library directory.
             (libraries / "libacepython.so").write_bytes(runtime.read("python/bin/python"))

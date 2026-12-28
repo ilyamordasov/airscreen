@@ -10,6 +10,7 @@ val appVersionCode = (findProperty("versionCode") as String?)?.toInt() ?: 100
 val embeddedAceDir = providers.gradleProperty("embeddedAceDir").orNull?.let(::file)
 val embeddedAce = embeddedAceDir != null
 val embeddedAceRelease = providers.gradleProperty("embeddedAceRelease").orNull == "true"
+val aceAbis = listOf("arm64-v8a", "armeabi-v7a")
 val otaGitHubClientId = providers.gradleProperty("otaGitHubClientId").orElse("").get()
 require(otaGitHubClientId.isEmpty() || otaGitHubClientId.matches(Regex("[a-zA-Z0-9.]{10,64}"))) {
     "Invalid GitHub App client ID."
@@ -35,7 +36,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += if (embeddedAce) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            abiFilters += if (embeddedAce) aceAbis else aceAbis + "x86_64"
         }
         externalNativeBuild {
             cmake {
@@ -99,8 +100,14 @@ android {
     }
 
     if (embeddedAceDir != null) {
-        check(embeddedAceDir.resolve("jniLibs/arm64-v8a/libacepython.so").isFile) {
-            "Prepare embeddedAceDir with prepare-embedded-ace.py first."
+        for (abi in aceAbis) {
+            val required = listOf(
+                "jniLibs/$abi/libacepython.so", "jniLibs/$abi/libpython3.8m.so",
+                "assets/ace-runtime/${abi}_private_py.zip", "assets/ace-runtime/${abi}_private_res.zip",
+            )
+            check(required.all { embeddedAceDir.resolve(it).length() > 0 }) {
+                "Missing Ace Stream files for $abi. Run prepare-embedded-ace.py for both ARM packages."
+            }
         }
         sourceSets.getByName(if (embeddedAceRelease) "release" else "debug").apply {
             assets.srcDir(embeddedAceDir.resolve("assets"))
