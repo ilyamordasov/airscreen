@@ -215,13 +215,17 @@ class VpnActivity : Activity() {
             handler.post {
                 if (!isDestroyed) {
                     result.mapCatching { ranked ->
-                        VpnProfileStore.saveProxies(this, ranked)
+                        if (ranked.isNotEmpty()) VpnProfileStore.saveProxies(this, ranked)
                         ranked
                     }.onSuccess { ranked ->
-                        profileStatus.text = profileLabel()
-                        renderProxies(ranked)
-                        importStatus.text = if (ranked.isEmpty()) "TVCrate недоступен через узлы подписки."
-                            else "Доступны: ${ranked.size}. Выбран узел с наименьшей задержкой."
+                        if (ranked.isEmpty()) {
+                            Log.w(TAG, "No subscription node passed the TVCrate check")
+                            importStatus.setText(R.string.vpn_no_verified_nodes)
+                        } else {
+                            profileStatus.text = profileLabel()
+                            renderProxies(ranked)
+                            importStatus.text = "Доступны: ${ranked.size}. Выбран узел с наименьшей задержкой."
+                        }
                     }.onFailure { error ->
                         Log.w(TAG, "Proxy refresh failed: " + error.javaClass.simpleName)
                         importStatus.text = "Не удалось обновить прокси. Повторите попытку."

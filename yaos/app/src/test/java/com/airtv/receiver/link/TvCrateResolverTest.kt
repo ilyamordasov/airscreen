@@ -39,13 +39,20 @@ class TvCrateResolverTest {
 
     private fun resolver(http: TvCrateTransport) = TvCrateResolver(http) { now }
 
+    private fun currentPlayer(channelKey: String = key) = """
+        <script>
+        window.PLAYER_CFG = {"key":"$channelKey","shareTitle":"Live; sport","streamLink":true,"site":"tvcrate.com"};
+        </script>
+        <script src="/player/player.js"></script>
+    """.trimIndent()
+
     private fun expectIo(block: () -> Unit): IOException {
         try { block() } catch (error: IOException) { return error }
         throw AssertionError("Expected IOException")
     }
 
     @Test fun `proxy check follows the master playlist and measures the channel response`() {
-        val http = transport()
+        val http = transport(playerHtml = currentPlayer())
         val headers = mutableListOf<Map<String, String>>()
         val withPlaylists = TvCrateTransport { url, request ->
             if (!url.startsWith("https://edge1.tvcrate.com/")) http.get(url, request)
@@ -59,6 +66,26 @@ class TvCrateResolverTest {
         assertEquals(45L, checkTvCrate(withPlaylists, { tick.also { tick += 45_000_000 } }, { now }))
         assertEquals(2, headers.size)
         assertTrue(headers.all { it["Referer"] == player && it["Origin"] == TvCrateResolver.ORIGIN })
+    }
+
+    @Test fun `external player config requests a fresh native stream on retry`() {
+        val http = transport(playerHtml = currentPlayer(), apiUrl = "$api&fresh=1")
+        assertEquals(media, resolver(http).resolve(channel, fresh = true).mediaUrl)
+        assertEquals(listOf(channel, player, "$api&fresh=1"), http.requests.map { it.url })
+    }
+
+    @Test fun `invalid or ambiguous player config stops before the stream request`() {
+        for (html in listOf(
+            currentPlayer("11111111-1111-1111-1111-111111111111"),
+            currentPlayer() + currentPlayer(),
+            currentPlayer() + fixture("player.html"),
+            """<script>window.PLAYER_CFG = {"key":"$key"} + other;</script>""",
+            """<script>window.PLAYER_CFG = {"key":getKey()};</script>""",
+        )) {
+            val http = transport(playerHtml = html)
+            expectIo { resolver(http).resolve(channel) }
+            assertEquals(listOf(channel, player), http.requests.map { it.url })
+        }
     }
 
     @Test fun `proxy check rejects a node whose HLS request is denied`() {

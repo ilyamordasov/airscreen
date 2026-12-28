@@ -52,7 +52,7 @@ class TvCrateResolver(
         val config = playerConfig(html)
         val key = playerKey(URI(playerUrl))
             ?: throw IOException("В плеере TVCrate отсутствует ключ канала.")
-        if (config.key != null && config.key != key) {
+        if (config.key != key) {
             throw IOException("Страница TVCrate вернула другой канал. Обновите ссылку.")
         }
         val headers = pageHeaders(playerUrl)
@@ -155,12 +155,26 @@ class TvCrateResolver(
             return candidates.singleOrNull()
         }
 
-        private data class PlayerConfig(val key: String?, val pinnedUrl: String, val resolveMode: Boolean)
+        private data class PlayerConfig(val key: String, val pinnedUrl: String, val resolveMode: Boolean)
+        private val PLAYER_ASSIGNMENT = Regex("""^\s*window\.PLAYER_CFG\s*=\s*""")
+        private val LEGACY_ASSIGNMENT = Regex("""\bconst\s+STREAM_KEY\s*=""")
 
         private fun playerConfig(html: String): PlayerConfig {
             val scripts = SCRIPT.findAll(COMMENT.replace(html, "")).map { it.groupValues[1] }.toList()
-            val script = scripts.singleOrNull { Regex("\\bconst\\s+STREAM_KEY\\s*=").containsMatchIn(it) }
+            val script = scripts.singleOrNull {
+                PLAYER_ASSIGNMENT.containsMatchIn(it) || LEGACY_ASSIGNMENT.containsMatchIn(it)
+            }
                 ?: throw IOException("Не удалось прочитать настройки плеера TVCrate. Можно открыть страницу.")
+            // The external player reads a standalone JSON assignment and refreshes the URL on retry.
+            if (PLAYER_ASSIGNMENT.containsMatchIn(script)) {
+                val json = script.replaceFirst(PLAYER_ASSIGNMENT, "").trimEnd().removeSuffix(";")
+                val key = runCatching {
+                    val reader = JSONTokener(json)
+                    val config = reader.nextValue() as? JSONObject
+                    if (reader.nextClean() == '\u0000') config?.opt("key") as? String else null
+                }.getOrNull()?.takeIf { KEY.matches(it) } ?: throw IOException("Invalid TVCrate player configuration")
+                return PlayerConfig(key, pinnedUrl = "", resolveMode = true)
+            }
             fun stringConstant(name: String): String? {
                 val regex = Regex("""\bconst\s+$name\s*=\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*;""")
                 val match = regex.findAll(script).toList().singleOrNull() ?: return null
