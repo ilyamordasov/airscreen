@@ -15,6 +15,7 @@ import java.util.Locale
 data class TvCrateStream(
     val mediaUrl: String,
     val sourcePage: String,
+    val playerUrl: String,
     val requestHeaders: Map<String, String>,
     val expiresAtEpochSeconds: Long?,
 )
@@ -80,7 +81,7 @@ class TvCrateResolver(
             throw IOException("Срок действия ссылки TVCrate истёк. Нажмите «Повторить».")
         }
         ensureActive()
-        return TvCrateStream(mediaUrl, source, headers, expires)
+        return TvCrateStream(mediaUrl, source, playerUrl, headers, expires)
     }
 
     private fun read(url: String, headers: Map<String, String>): String {
@@ -111,6 +112,12 @@ class TvCrateResolver(
         private val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
         private val ATTRIBUTE = Regex("""([a-zA-Z][a-zA-Z0-9:_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))""")
         private val ENTITY = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|amp|quot|apos|lt|gt);", RegexOption.IGNORE_CASE)
+
+        fun tvPlayer(input: String): String? {
+            val page = URI(supportedPage(input) ?: return null)
+            if (!isPlayer(page)) return null
+            return "$ORIGIN/player/?key=${playerKey(page) ?: return null}&tv=1"
+        }
 
         fun supports(input: String): Boolean = supportedPage(input) != null
 

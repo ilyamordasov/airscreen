@@ -51,6 +51,15 @@ class TvCrateResolverTest {
         throw AssertionError("Expected IOException")
     }
 
+    @Test fun `TV mode only opens a validated TVCrate player and drops unrelated parameters`() {
+        val stream = resolver(transport(playerHtml = currentPlayer())).resolve(channel)
+        assertEquals("$player&tv=1", TvCrateResolver.tvPlayer(stream.playerUrl))
+        assertEquals("$player&tv=1", TvCrateResolver.tvPlayer("$player&tv=0&other=1"))
+        assertNull(TvCrateResolver.tvPlayer(channel))
+        assertNull(TvCrateResolver.tvPlayer(player.replace("tvcrate.com", "tvcrate.com.example.org")))
+        assertNull(TvCrateResolver.tvPlayer("$player&key=$key"))
+    }
+
     @Test fun `proxy check follows the master playlist and measures the channel response`() {
         val http = transport(playerHtml = currentPlayer())
         val headers = mutableListOf<Map<String, String>>()

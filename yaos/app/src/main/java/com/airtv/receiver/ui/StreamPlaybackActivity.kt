@@ -3,6 +3,7 @@ package com.airtv.receiver.ui
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.VpnService
 import android.os.Bundle
@@ -12,6 +13,9 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -69,6 +73,7 @@ class StreamPlaybackActivity : Activity() {
     private var currentStream: TvCrateStream? = null
     private var compatibility = false
     private var frameTimeout: Runnable? = null
+    private var pictureSample: Runnable? = null
     private var resumePosition = 0L
     private var resumePlayback = true
     private var automaticRecoveryUsed = false
@@ -150,6 +155,8 @@ class StreamPlaybackActivity : Activity() {
             layoutInflater.inflate(R.layout.player_compatibility, parent, false) as PlayerView
         } else PlayerView(this)
         return view.apply {
+            // The parent is already black. A stale Media3 shutter must not cover the live surface.
+            if (tvCratePage != null) setShutterBackgroundColor(Color.TRANSPARENT)
             useController = false
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             controllerShowTimeoutMs = 3_000
@@ -173,6 +180,43 @@ class StreamPlaybackActivity : Activity() {
         playerView = createPlayerView(parent)
         parent.addView(playerView, 0, FrameLayout.LayoutParams(-1, -1))
         play(stream.mediaUrl, stream)
+    }
+
+    private fun openSitePlayer(stream: TvCrateStream) {
+        val url = TvCrateResolver.tvPlayer(stream.playerUrl)
+        if (url == null) {
+            releasePlayer()
+            showError(getString(R.string.stream_no_frame))
+            return
+        }
+        main.removeCallbacks(refreshStream)
+        releasePlayer()
+        startActivity(Intent(this, BroadcastWebActivity::class.java)
+            .putExtra(BroadcastWebActivity.EXTRA_URL, url)
+            .putExtra(BroadcastWebActivity.EXTRA_TV_PLAYER, true))
+        finish()
+    }
+
+    private fun samplePicture(consume: (IntArray) -> Unit) {
+        val bitmap = Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888)
+        fun complete(success: Boolean) {
+            if (success) {
+                val pixels = IntArray(16 * 9)
+                bitmap.getPixels(pixels, 0, 16, 0, 0, 16, 9)
+                consume(pixels)
+            }
+            bitmap.recycle()
+        }
+        try {
+            when (val surface = playerView.videoSurfaceView) {
+                is SurfaceView -> PixelCopy.request(surface, bitmap, { complete(it == PixelCopy.SUCCESS) }, main)
+                is TextureView -> complete(surface.isAvailable && surface.getBitmap(bitmap) != null)
+                else -> complete(false)
+            }
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Video sample unavailable (${error.javaClass.simpleName})")
+            complete(false)
+        }
     }
 
     override fun onStart() {
@@ -324,24 +368,35 @@ class StreamPlaybackActivity : Activity() {
         playerView.useController = true
         val start = LiveVideoStart(compatibility)
         if (stream != null) {
+            pictureSample = Runnable {
+                if (player === next && active && next.isPlaying) {
+                    samplePicture { pixels ->
+                        if (player === next && next.isPlaying) start.sample(pixels)
+                    }
+                }
+            }
             frameTimeout = Runnable {
-                if (player !== next || !active) return@Runnable
+                if (player !== next || !active || isFinishing || isDestroyed) return@Runnable
                 val action = start.timeout(next.isPlaying)
                 val selected = next.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
-                Log.w(TAG, "Waiting for first frame (video=$selected, action=$action)")
+                clearFrameTimeout()
+                Log.i(TAG, "Video startup (video=$selected, action=$action)")
                 when (action) {
                     LiveVideoStart.Action.NONE -> Unit
                     LiveVideoStart.Action.SWITCH_OUTPUT -> switchOutput(stream)
-                    LiveVideoStart.Action.SHOW_ERROR -> {
-                        releasePlayer()
-                        showError(getString(if (selected) R.string.stream_no_frame else R.string.stream_no_video))
-                    }
+                    LiveVideoStart.Action.SITE_PLAYER -> openSitePlayer(stream)
                 }
             }
         }
         next.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (player !== next || !active) return
+                pictureSample?.let { sample ->
+                    main.removeCallbacks(sample)
+                    if (isPlaying) {
+                        for (delay in 2_000L..6_000L step 2_000L) main.postDelayed(sample, delay)
+                    }
+                }
                 frameTimeout?.let {
                     main.removeCallbacks(it)
                     if (isPlaying) main.postDelayed(it, 8_000)
@@ -351,7 +406,6 @@ class StreamPlaybackActivity : Activity() {
             override fun onRenderedFirstFrame() {
                 if (player !== next || !active) return
                 start.rendered()
-                clearFrameTimeout()
                 Log.i(TAG, "First frame (compatibility=$compatibility, height=${next.videoSize.height})")
                 status.visibility = View.GONE
             }
@@ -369,9 +423,9 @@ class StreamPlaybackActivity : Activity() {
                 Log.w(TAG, "Playback failed (${error.errorCodeName})")
                 updateKeepScreenOn()
                 clearFrameTimeout()
-                if (stream != null && !compatibility && error.errorCode in
+                if (stream != null && error.errorCode in
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED..PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
-                    switchOutput(stream)
+                    if (compatibility) openSitePlayer(stream) else switchOutput(stream)
                 } else if (tvCratePage != null && !automaticRecoveryUsed && isExpiredResponse(error)) {
                     // One automatic recovery per playback attempt, so unavailable sources cannot loop.
                     automaticRecoveryUsed = true
@@ -443,11 +497,12 @@ class StreamPlaybackActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
         if (player == null) return super.dispatchKeyEvent(event)
-        if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN &&
+        if ((event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) &&
+            event.action == KeyEvent.ACTION_DOWN &&
             !playerView.isControllerFullyVisible) {
             currentStream?.let {
                 revealKeyCode = event.keyCode
-                switchOutput(it)
+                if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) openSitePlayer(it) else switchOutput(it)
                 return true
             }
         }
@@ -508,6 +563,8 @@ class StreamPlaybackActivity : Activity() {
     private fun clearFrameTimeout() {
         frameTimeout?.let { main.removeCallbacks(it) }
         frameTimeout = null
+        pictureSample?.let { main.removeCallbacks(it) }
+        pictureSample = null
     }
 
     private fun releasePlayer() {

@@ -38,6 +38,7 @@ class BroadcastWebActivity : Activity() {
     private var fullScreenCallback: WebChromeClient.CustomViewCallback? = null
     private var previousSystemUi = 0
     private var pageUrl = ""
+    private var tvPlayer = false
     private var discovering = false
     private var launched = false
     private var pointerMode = false
@@ -47,13 +48,14 @@ class BroadcastWebActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pageUrl = intent.getStringExtra(EXTRA_URL)?.let(SharedPage::parse) ?: run { finish(); return }
-        if (!intent.getBooleanExtra(EXTRA_FORCE_WEB, false) && TvCrateResolver.supports(pageUrl)) {
+        tvPlayer = intent.getBooleanExtra(EXTRA_TV_PLAYER, false) && TvCrateResolver.tvPlayer(pageUrl) == pageUrl
+        if (!tvPlayer && !intent.getBooleanExtra(EXTRA_FORCE_WEB, false) && TvCrateResolver.supports(pageUrl)) {
             startActivity(Intent(this, StreamPlaybackActivity::class.java)
                 .putExtra(StreamPlaybackActivity.EXTRA_SOURCE_PAGE, pageUrl))
             finish()
             return
         }
-        discovering = intent.getBooleanExtra(EXTRA_DISCOVER_MEDIA, false)
+        discovering = !tvPlayer && intent.getBooleanExtra(EXTRA_DISCOVER_MEDIA, false)
         if (discovering) {
             MediaCandidate.parse(pageUrl)?.let { openStream(it); return }
         }
@@ -65,6 +67,9 @@ class BroadcastWebActivity : Activity() {
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    tvPlayer && request.isForMainFrame && request.url.toString() != pageUrl
+
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
                     if (discovering) MediaCandidate.parse(request.url.toString())?.let { candidate ->
                         main.post { if (!launched && discovering) openStream(candidate) }
@@ -131,7 +136,11 @@ class BroadcastWebActivity : Activity() {
         root.addView(pointer, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.LEFT))
         setContentView(root)
         web.loadUrl(pageUrl)
-        if (discovering) {
+        if (tvPlayer) {
+            toolbar.visibility = View.GONE
+            web.keepScreenOn = true
+            web.requestFocus()
+        } else if (discovering) {
             showPage.requestFocus()
             main.postDelayed(object : Runnable {
                 override fun run() {
@@ -175,6 +184,27 @@ class BroadcastWebActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (tvPlayer) {
+            val command = when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ->
+                    "if (v.paused) v.play(); else v.pause();"
+                KeyEvent.KEYCODE_MEDIA_PLAY -> "v.play();"
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> "v.pause();"
+                else -> return super.dispatchKeyEvent(event)
+            }
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                web.evaluateJavascript("""
+                    (function() {
+                        var error = document.getElementById('error');
+                        var retry = document.getElementById('err-retry');
+                        if (error && error.offsetHeight && retry) { retry.click(); return; }
+                        var v = document.querySelector('video');
+                        if (v) { $command }
+                    })()
+                """.trimIndent(), null)
+            }
+            return true
+        }
         if (!pointerMode) return super.dispatchKeyEvent(event)
         val handled = event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)
@@ -216,6 +246,19 @@ class BroadcastWebActivity : Activity() {
         }
     }
 
+    override fun onStop() {
+        if (tvPlayer) {
+            web.evaluateJavascript("var videoElement = document.querySelector('video'); if (videoElement) videoElement.pause()", null)
+            web.onPause()
+        }
+        super.onStop()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (tvPlayer) web.onResume()
+    }
+
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         if (::web.isInitialized) {
@@ -240,6 +283,7 @@ class BroadcastWebActivity : Activity() {
     companion object {
         const val EXTRA_URL = "broadcast_url"
         const val EXTRA_DISCOVER_MEDIA = "discover_media"
+        const val EXTRA_TV_PLAYER = "tvcrate_player"
         /** Explicit user fallback must not route straight back into the native resolver. */
         const val EXTRA_FORCE_WEB = "force_web_page"
         private const val VIDEO_URL_JS = """(function(){for(const v of document.querySelectorAll('video,source')){const u=v.currentSrc||v.src;if(u&&u.startsWith('https://'))return u}return ''})()"""
