@@ -1,6 +1,9 @@
 package com.airtv.receiver.ui
 
 import android.app.Activity
+import android.content.Intent
+import com.airtv.receiver.link.AceAccess
+import com.airtv.receiver.link.TvCrateResolver
 import android.os.Bundle
 import android.net.VpnService
 import android.os.SystemClock
@@ -46,6 +49,12 @@ class P2pBroadcastsActivity : Activity() {
     private val probeWorker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val checkedCards = mutableMapOf<AceSource, String>()
+    private lateinit var accessStatus: TextView
+    private lateinit var alternative: Button
+    private val access = mutableMapOf<AceSource, AceAccess>()
+    private var scanning = false
+    private var opening = false
+    private var generation = 0
     private var directory = emptyList<AceCatalogue.DirectoryEntry>()
     private var search = emptyList<AceCatalogue.SearchEntry>()
     private var pending = 0
@@ -59,7 +68,7 @@ class P2pBroadcastsActivity : Activity() {
     private var checking = false
     private var visible = false
     private var prepared: Pair<AceSource, AcePlaybackSession>? = null
-    private val expirePrepared = Runnable { releasePrepared() }
+    private val expirePrepared = Runnable { releasePrepared(); scanNext() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,8 +81,18 @@ class P2pBroadcastsActivity : Activity() {
             isEnabled = false
             setOnClickListener { carousel.selectedKey?.let(::checkStream) }
         }
+        alternative = TvChrome.action(this, getString(R.string.broadcast_tvcrate)).apply {
+            id = View.generateViewId()
+            setOnClickListener {
+                startActivity(Intent(this@P2pBroadcastsActivity, StreamPlaybackActivity::class.java)
+                    .putExtra(StreamPlaybackActivity.EXTRA_SOURCE_PAGE, TvCrateResolver.MATCH_PREMIER_URL))
+            }
+        }
         val actions = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
+            addView(alternative, LinearLayout.LayoutParams(-2, -2).apply {
+                marginEnd = TvChrome.dp(this@P2pBroadcastsActivity, 8)
+            })
             addView(retry)
             addView(inspect, LinearLayout.LayoutParams(-2, -2).apply {
                 marginStart = TvChrome.dp(this@P2pBroadcastsActivity, 8)
@@ -82,13 +101,23 @@ class P2pBroadcastsActivity : Activity() {
         val metrics = resources.displayMetrics
         val scale = minOf(metrics.widthPixels / 960f, metrics.heightPixels / 540f)
         carousel = TvPosterCarousel(this, scale, TvChrome.dp(this, 4), showDots = false, focusUpId = inspect.id) {
-            if (!checking) {
+            if (!checking && !opening) {
+                opening = true
                 val session = prepared?.takeIf { (source, _) -> source == it }?.second
                 if (session == null) releasePrepared() else {
                     prepared = null
                     main.removeCallbacks(expirePrepared)
                 }
-                startActivity(AcePlaybackActivity.intent(this, it, session))
+                val source = it
+                // Finish closing the current probe before starting another engine session.
+                probeWorker.execute {
+                    runOnUiThread {
+                        opening = false
+                        if (visible && !isFinishing && !isDestroyed) {
+                            startActivity(AcePlaybackActivity.intent(this, source, session))
+                        } else session?.stopInBackground()
+                    }
+                }
             }
         }
         carousel.onSelectionChanged = {
@@ -97,10 +126,12 @@ class P2pBroadcastsActivity : Activity() {
         }
         engineStatus = TvChrome.label(this, "", 16f, muted = true)
         directoryStatus = TvChrome.label(this, "", 16f, muted = true)
+        accessStatus = TvChrome.label(this, "", 15f, muted = true)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(engineStatus)
             addView(directoryStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = TvChrome.dp(this@P2pBroadcastsActivity, 6) })
+            addView(accessStatus)
             addView(carousel, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         setContentView(TvChrome.page(this, TvChrome.Section.BROADCASTS,
@@ -112,7 +143,7 @@ class P2pBroadcastsActivity : Activity() {
         super.onStart()
         visible = true
         FreeCastVpnService.observeRoute(routeChanged)
-        if (!engineReady && pending == 0) load()
+        if (!engineReady && pending == 0) load() else if (engineReady) showSources()
     }
 
     override fun onStop() {
@@ -129,9 +160,9 @@ class P2pBroadcastsActivity : Activity() {
     }
 
     private fun checkStream(source: AceSource) {
-        if (checking) return
-        releasePrepared()
+        if (checking || opening) return
         checking = true
+        releasePrepared()
         inspect.setText(R.string.p2p_check_in_progress)
         checkedCards[source] = getString(R.string.p2p_check_in_progress)
         carousel.setDescription(source, checkedCards.getValue(source))
@@ -167,7 +198,12 @@ class P2pBroadcastsActivity : Activity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 checking = false
                 checkedCards[source] = description
-                carousel.setDescription(source, description)
+                access[source] = when {
+                    result.isSuccess -> AceAccess.ACCEPTED
+                    result.exceptionOrNull() is AcePlaybackSession.PremiumRequired -> AceAccess.PREMIUM
+                    else -> AceAccess.UNKNOWN
+                }
+                showSources()
                 inspect.setText(R.string.p2p_check_stream)
             }
         }
@@ -175,7 +211,7 @@ class P2pBroadcastsActivity : Activity() {
 
     private fun releasePrepared() {
         main.removeCallbacks(expirePrepared)
-        prepared?.second?.stopInBackground()
+        prepared?.second?.let { session -> probeWorker.execute { runCatching { session.stop() } } }
         prepared = null
     }
 
@@ -192,9 +228,12 @@ class P2pBroadcastsActivity : Activity() {
     }
 
     private fun load() {
-        if (pending != 0 || checking) return
-        releasePrepared()
+        if (pending != 0 || checking || opening) return
         engineReady = false
+        releasePrepared()
+        generation++
+        access.clear()
+        accessStatus.text = ""
         search = emptyList()
         directory = emptyList()
         checkedCards.clear()
@@ -344,12 +383,54 @@ class P2pBroadcastsActivity : Activity() {
             }
             poster(entry.source, getString(R.string.broadcast_p2p_variant, index + 1), getString(label))
         }
-        carousel.replace(posters)
-        inspect.isEnabled = posters.isNotEmpty()
+        val visibleCards = posters.filter { access[it.key] in listOf(AceAccess.ACCEPTED, AceAccess.UNKNOWN) }
+            .sortedBy { access[it.key] != AceAccess.ACCEPTED }
+        carousel.replace(visibleCards)
+        inspect.isEnabled = visibleCards.isNotEmpty()
+        val hidden = access.values.count { it == AceAccess.PREMIUM }
+        val total = posters.distinctBy { it.key }.size
+        accessStatus.text = when {
+            total == 0 -> ""
+            access.size < total -> getString(R.string.p2p_filter_progress, access.size, total, hidden)
+            hidden == total -> getString(R.string.p2p_filter_all)
+            else -> getString(R.string.p2p_filter_done, hidden)
+        }
+        if (pending == 0 && visibleCards.isEmpty() && access.size == total && visible) alternative.requestFocus()
+        scanNext()
+    }
+
+    private fun scanNext() {
+        if (!visible || !engineReady || scanning || checking || opening || prepared != null ||
+            isFinishing || isDestroyed) return
+        val source = (directory.map { it.source } + search.map { it.source }).firstOrNull { it !in access } ?: return
+        val request = generation
+        scanning = true
+        probeWorker.execute {
+            val result = runCatching {
+                val port = AceStreamEngine.port(this)
+                AceAccess.check {
+                    val session = AcePlaybackSession.open(port, source, timeout = 5_000)
+                    session.stop()
+                }
+            }.getOrElse {
+                Log.w(TAG, "Access probe failed (${it.javaClass.simpleName})")
+                AceAccess.UNKNOWN
+            }
+            runOnUiThread {
+                scanning = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (request == generation) {
+                    access[source] = result
+                    Log.i(TAG, "Access check: $result")
+                }
+                if (visible && engineReady) showSources()
+            }
+        }
     }
 
     private fun poster(source: AceSource, title: String, description: String) = TvPosterCarousel.Poster(
-        source, title, checkedCards[source] ?: "$description\n${getString(R.string.p2p_check_not_run)}",
+        source, title, checkedCards[source] ?: "$description\n${getString(
+            if (access[source] == AceAccess.ACCEPTED) R.string.p2p_manifest_ok else R.string.p2p_access_unknown)}",
         R.drawable.catalog_live, tint = TvGlassDrawable.BLUE, actionSymbol = "▶",
     )
 

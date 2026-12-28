@@ -173,6 +173,11 @@
     <string name="broadcast_guide_minutes">Сейчас · осталось %1$d мин</string>
     <string name="broadcast_guide_hours">Сейчас · осталось %1$d ч %2$d мин</string>
     <string name="broadcast_guide_unavailable">Программа недоступна</string>
+    <string name="p2p_filter_progress">Проверено %1$d из %2$d · Скрыто с Premium: %3$d</string>
+    <string name="p2p_filter_done">Скрыто с Premium: %1$d · Альтернатива — «Матч! Премьер» на TVCrate</string>
+    <string name="p2p_filter_all">Все варианты требуют Premium. Откройте «Матч! Премьер» на TVCrate.</string>
+    <string name="p2p_manifest_ok">Движок принял запрос</string>
+    <string name="p2p_access_unknown">Доступ не подтверждён</string>
     <string name="p2p_title">P2P-эфиры</string>
     <string name="p2p_card_description">Поиск и каталог Ace Stream</string>
     <string name="p2p_retry_search">Повторить поиск</string>
