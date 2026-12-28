@@ -22,6 +22,7 @@ import androidx.annotation.OptIn
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -29,7 +30,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -62,6 +66,9 @@ class StreamPlaybackActivity : Activity() {
     private var directMediaUrl: String? = null
     private var sourcePage: String? = null
     private var tvCratePage: String? = null
+    private var currentStream: TvCrateStream? = null
+    private var compatibility = false
+    private var frameTimeout: Runnable? = null
     private var resumePosition = 0L
     private var resumePlayback = true
     private var automaticRecoveryUsed = false
@@ -80,19 +87,7 @@ class StreamPlaybackActivity : Activity() {
         if (directMediaUrl == null && tvCratePage == null) { finish(); return }
         enterFullscreen()
 
-        playerView = PlayerView(this).apply {
-            useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            controllerShowTimeoutMs = 3_000
-            controllerAutoShow = false
-            controllerHideOnTouch = true
-            // Immediate hiding keeps Back and the three-second timeout deterministic on a TV remote.
-            setControllerAnimationEnabled(false)
-            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-            isFocusable = true
-            isFocusableInTouchMode = true
-            hideController()
-        }
+        playerView = createPlayerView()
         status = TvChrome.label(this, "Подключаемся к видеопотоку…", 20f).apply {
             val inset = TvChrome.dp(this@StreamPlaybackActivity, 16)
             setPadding(inset, inset, inset, inset)
@@ -148,6 +143,36 @@ class StreamPlaybackActivity : Activity() {
                 marginEnd = inset
             })
         })
+    }
+
+    private fun createPlayerView(parent: FrameLayout? = null): PlayerView {
+        val view = if (compatibility) {
+            layoutInflater.inflate(R.layout.player_compatibility, parent, false) as PlayerView
+        } else PlayerView(this)
+        return view.apply {
+            useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            controllerShowTimeoutMs = 3_000
+            controllerAutoShow = false
+            controllerHideOnTouch = true
+            // Immediate hiding keeps Back and the three-second timeout deterministic on a TV remote.
+            setControllerAnimationEnabled(false)
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            hideController()
+        }
+    }
+
+    private fun switchOutput(stream: TvCrateStream) {
+        val parent = playerView.parent as FrameLayout
+        player?.let { resumePlayback = it.playWhenReady }
+        releasePlayer()
+        parent.removeView(playerView)
+        compatibility = !compatibility
+        playerView = createPlayerView(parent)
+        parent.addView(playerView, 0, FrameLayout.LayoutParams(-1, -1))
+        play(stream.mediaUrl, stream)
     }
 
     override fun onStart() {
@@ -275,7 +300,8 @@ class StreamPlaybackActivity : Activity() {
         if (!active || isFinishing || isDestroyed) return
         player?.let { resumePlayback = it.playWhenReady }
         releasePlayer()
-        showLoading("Подключаемся к видеопотоку…")
+        currentStream = stream
+        showLoading(if (compatibility) getString(R.string.stream_compatibility) else "Подключаемся к видеопотоку…")
         val http = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
@@ -283,15 +309,51 @@ class StreamPlaybackActivity : Activity() {
             http.setUserAgent(TvCrateResolver.USER_AGENT)
                 .setDefaultRequestProperties(stream.requestHeaders)
         }
-        val next = ExoPlayer.Builder(this)
+        val renderers = DefaultRenderersFactory(this).setEnableDecoderFallback(true)
+        if (compatibility) {
+            renderers.setMediaCodecSelector { mime, secure, tunneling ->
+                val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                if (MimeTypes.isVideo(mime)) codecs.sortedByDescending { it.softwareOnly } else codecs
+            }
+        }
+        val next = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .build()
         player = next
         playerView.player = next
         playerView.useController = true
+        val start = LiveVideoStart(compatibility)
+        if (stream != null) {
+            frameTimeout = Runnable {
+                if (player !== next || !active) return@Runnable
+                val action = start.timeout(next.isPlaying)
+                val selected = next.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+                Log.w(TAG, "Waiting for first frame (video=$selected, action=$action)")
+                when (action) {
+                    LiveVideoStart.Action.NONE -> Unit
+                    LiveVideoStart.Action.SWITCH_OUTPUT -> switchOutput(stream)
+                    LiveVideoStart.Action.SHOW_ERROR -> {
+                        releasePlayer()
+                        showError(getString(if (selected) R.string.stream_no_frame else R.string.stream_no_video))
+                    }
+                }
+            }
+        }
         next.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (player !== next || !active) return
+                frameTimeout?.let {
+                    main.removeCallbacks(it)
+                    if (isPlaying) main.postDelayed(it, 8_000)
+                }
+            }
+
             override fun onRenderedFirstFrame() {
-                if (player === next && active) status.visibility = View.GONE
+                if (player !== next || !active) return
+                start.rendered()
+                clearFrameTimeout()
+                Log.i(TAG, "First frame (compatibility=$compatibility, height=${next.videoSize.height})")
+                status.visibility = View.GONE
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -306,7 +368,11 @@ class StreamPlaybackActivity : Activity() {
                 if (player !== next || !active || isFinishing || isDestroyed) return
                 Log.w(TAG, "Playback failed (${error.errorCodeName})")
                 updateKeepScreenOn()
-                if (tvCratePage != null && !automaticRecoveryUsed && isExpiredResponse(error)) {
+                clearFrameTimeout()
+                if (stream != null && !compatibility && error.errorCode in
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED..PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
+                    switchOutput(stream)
+                } else if (tvCratePage != null && !automaticRecoveryUsed && isExpiredResponse(error)) {
                     // One automatic recovery per playback attempt, so unavailable sources cannot loop.
                     automaticRecoveryUsed = true
                     resolveTvCrate(fresh = true)
@@ -320,7 +386,11 @@ class StreamPlaybackActivity : Activity() {
                 setMimeType(MimeTypes.APPLICATION_M3U8)
             }
         }.build()
-        next.setMediaItem(media)
+        if (stream != null) {
+            // Derive tracks from media segments even if the playlist has incomplete codec metadata.
+            next.setMediaSource(HlsMediaSource.Factory(http).setAllowChunklessPreparation(false)
+                .createMediaSource(media))
+        } else next.setMediaItem(media)
         if (stream == null && resumePosition > 0L) next.seekTo(resumePosition)
         next.prepare()
         next.playWhenReady = resumePlayback
@@ -373,6 +443,14 @@ class StreamPlaybackActivity : Activity() {
             return super.dispatchKeyEvent(event)
         }
         if (player == null) return super.dispatchKeyEvent(event)
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN &&
+            !playerView.isControllerFullyVisible) {
+            currentStream?.let {
+                revealKeyCode = event.keyCode
+                switchOutput(it)
+                return true
+            }
+        }
         val select = event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER
         if (select && event.action == KeyEvent.ACTION_DOWN && !playerView.isControllerFullyVisible) {
             // First OK reveals controls; consume its key-up too, so it cannot also pause the video.
@@ -427,7 +505,14 @@ class StreamPlaybackActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun clearFrameTimeout() {
+        frameTimeout?.let { main.removeCallbacks(it) }
+        frameTimeout = null
+    }
+
     private fun releasePlayer() {
+        clearFrameTimeout()
+        currentStream = null
         val previous = player
         player = null
         if (::playerView.isInitialized) {

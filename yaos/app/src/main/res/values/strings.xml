@@ -219,4 +219,7 @@
     <string name="vpn_stop_core">Остановить VPN</string>
     <string name="vpn_restart_core">Перезапустить VPN</string>
     <string name="vpn_no_verified_nodes">Ни один узел не прошёл проверку TVCrate. Список не изменён.</string>
+    <string name="stream_compatibility">Включаем совместимый режим видео…</string>
+    <string name="stream_no_frame">Телевизор не вывел первый кадр. Попробуйте открыть страницу.</string>
+    <string name="stream_no_video">Не удалось выбрать видеодорожку. Попробуйте открыть страницу.</string>
 </resources>

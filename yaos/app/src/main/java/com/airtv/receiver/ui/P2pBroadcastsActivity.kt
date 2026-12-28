@@ -40,6 +40,7 @@ class P2pBroadcastsActivity : Activity() {
     private var directory = emptyList<AceCatalogue.DirectoryEntry>()
     private var search = emptyList<AceCatalogue.SearchEntry>()
     private var pending = 0
+    private var engineReady = false
     private var checking = false
     private var visible = false
     private var prepared: Pair<AceSource, AcePlaybackSession>? = null
@@ -174,7 +175,14 @@ class P2pBroadcastsActivity : Activity() {
     }
 
     private fun load() {
-        if (pending != 0) return
+        if (pending != 0 || checking) return
+        releasePrepared()
+        engineReady = false
+        search = emptyList()
+        directory = emptyList()
+        checkedCards.clear()
+        carousel.replace(emptyList())
+        inspect.isEnabled = false
         pending = 2
         retry.setText(R.string.p2p_search_in_progress)
         engineStatus.setText(R.string.p2p_engine_loading)
@@ -203,6 +211,7 @@ class P2pBroadcastsActivity : Activity() {
         workers.execute {
             val result = runCatching { AceStreamEngine.port(this) }
             if (result.isFailure) {
+                Log.w(TAG, "Engine unavailable (embedded=${BuildConfig.EMBEDDED_ACE}, error=${result.exceptionOrNull()?.javaClass?.simpleName})")
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     engineStatus.setText(if (BuildConfig.EMBEDDED_ACE) R.string.p2p_engine_unavailable
@@ -212,7 +221,10 @@ class P2pBroadcastsActivity : Activity() {
                 return@execute
             }
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) engineStatus.setText(R.string.p2p_engine_searching)
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                engineReady = true
+                engineStatus.setText(R.string.p2p_engine_searching)
+                showSources()
             }
             val results = listOf("Матч Премьер", "Спартак").map { query ->
                 runCatching {
@@ -241,6 +253,10 @@ class P2pBroadcastsActivity : Activity() {
     private fun complete() {
         pending--
         if (pending == 0) retry.setText(R.string.p2p_retry_search)
+        if (engineReady) showSources()
+    }
+
+    private fun showSources() {
         val posters = search.map {
             poster(it.source, it.title.ifBlank { getString(R.string.p2p_stream) }, getString(R.string.p2p_search_source))
         } + directory.mapIndexed { index, entry ->
