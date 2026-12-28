@@ -21,6 +21,7 @@ import android.widget.TextView
 import com.airtv.receiver.R
 import com.airtv.receiver.link.MediaCandidate
 import com.airtv.receiver.link.LordFilm
+import com.airtv.receiver.link.KinoPub
 import com.airtv.receiver.link.SharedPage
 import com.airtv.receiver.link.TvCrateResolver
 import com.airtv.receiver.vpn.FreeCastVpnService
@@ -70,7 +71,7 @@ class BroadcastWebActivity : Activity() {
         super.onCreate(savedInstanceState)
         pageUrl = intent.getStringExtra(EXTRA_URL)?.let(SharedPage::parse) ?: run { finish(); return }
         val referer = intent.getStringExtra(EXTRA_LORD_REFERER)
-        seriesPlayer = referer != null && LordFilm.isEpisode(pageUrl)
+        seriesPlayer = referer != null && (LordFilm.isEpisode(pageUrl) || (KinoPub.accepts(referer) && KinoPub.playable(pageUrl)))
         tvPlayer = seriesPlayer || intent.getBooleanExtra(EXTRA_TV_PLAYER, false) && TvCrateResolver.tvPlayer(pageUrl) == pageUrl
         if (!tvPlayer && !intent.getBooleanExtra(EXTRA_FORCE_WEB, false) && TvCrateResolver.supports(pageUrl)) {
             startActivity(Intent(this, StreamPlaybackActivity::class.java)

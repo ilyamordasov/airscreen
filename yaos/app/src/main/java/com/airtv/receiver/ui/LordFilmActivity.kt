@@ -28,6 +28,7 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.airtv.receiver.R
+import com.airtv.receiver.link.KinoPub
 import com.airtv.receiver.link.LordFilm
 import com.airtv.receiver.link.LordFilm.Series
 import java.util.concurrent.Executors
@@ -38,7 +39,11 @@ class LordFilmActivity : Activity() {
     private val covers = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
-    private val saved by lazy { getSharedPreferences("lordfilm", MODE_PRIVATE) }
+    companion object { const val KINO = "kinopub" }
+    private val kino by lazy { intent.getBooleanExtra(KINO, false) }
+    private val providerTitle get() = if (kino) R.string.kino_title else R.string.lord_title
+    private var films = false
+    private val saved by lazy { getSharedPreferences(if (kino) KINO else "lordfilm", MODE_PRIVATE) }
     private val favorites = linkedMapOf<String, Series>()
     private lateinit var input: EditText
     private lateinit var grid: RecyclerView
@@ -87,7 +92,7 @@ class LordFilmActivity : Activity() {
         input = EditText(this).apply {
             id = View.generateViewId()
             setSingleLine()
-            hint = getString(R.string.lord_search)
+            hint = getString(if (kino) R.string.kino_search else R.string.lord_search)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setTextColor(getColor(R.color.foreground))
             setHintTextColor(getColor(R.color.muted))
@@ -129,9 +134,13 @@ class LordFilmActivity : Activity() {
         library = screen().apply {
             addView(row().apply {
                 addView(button("‹") { finish() }.apply { textSize = 25f; setPadding(0,0,0,0) }, LinearLayout.LayoutParams(dp(48), dp(46)))
-                addView(label(getString(R.string.lord_title), 30f).apply { setPadding(dp(14),0,0,0) },
+                addView(label(getString(providerTitle), 30f).apply { setPadding(dp(14),0,0,0) },
                     LinearLayout.LayoutParams(0,-2,1f))
-                addView(input, LinearLayout.LayoutParams(dp(280), dp(44)))
+                if (kino) {
+                    addView(button(getString(R.string.kino_series)) { category(false) })
+                    addView(button(getString(R.string.kino_films)) { category(true) })
+                }
+                addView(input, LinearLayout.LayoutParams(dp(if (kino) 218 else 280), dp(44)))
                 addView(button(getString(R.string.lord_clear)) { input.setText(""); input.requestFocus() }
                     .apply { visibility = View.GONE; input.doAfterTextChanged { visibility = if (it.isNullOrEmpty()) View.GONE else View.VISIBLE } })
             })
@@ -144,6 +153,14 @@ class LordFilmActivity : Activity() {
     private var pending = false
     private fun focusFirst() {
         grid.post { grid.findViewHolderForAdapterPosition(1)?.itemView?.requestFocus() }
+    }
+
+    private fun category(movies: Boolean) {
+        films = movies
+        input.setText("")
+        input.removeCallbacks(delayedSearch)
+        generation++
+        reset()
     }
 
     private fun reset() {
@@ -176,7 +193,8 @@ class LordFilmActivity : Activity() {
         }
         val term = query
         val number = page
-        request(false, { LordFilm.catalogue(term, number) }) { result ->
+        val movies = films
+        request(false, { if (kino) KinoPub.catalogue(term, number, movies) else LordFilm.catalogue(term, number) }) { result ->
             loading = false
             val start = prefix + shows.size
             failed = result == null
@@ -215,10 +233,15 @@ class LordFilmActivity : Activity() {
                 is Tile -> view.bind(position < prefix, if (position < prefix) stars[position-1] else shows[position-prefix], position)
                 is TextView -> view.setText(when {
                     position == 0 && stars.isNotEmpty() -> R.string.lord_favorites
-                    position == prefix - 1 -> if (query.isEmpty()) R.string.lord_all else R.string.lord_results
+                    position == prefix - 1 -> when {
+                        query.isNotEmpty() -> R.string.lord_results
+                        !kino -> R.string.lord_all
+                        films -> R.string.kino_films
+                        else -> R.string.kino_series
+                    }
                     failed -> R.string.lord_retry
                     more -> R.string.lord_wait
-                    else -> R.string.lord_empty
+                    else -> if (kino) R.string.kino_empty else R.string.lord_empty
                 })
             }
         }
@@ -417,7 +440,7 @@ class LordFilmActivity : Activity() {
             background = GradientDrawable(GradientDrawable.Orientation.TR_BL,
                 intArrayOf(0xff352a20.toInt(), 0xff100f0e.toInt(), Color.BLACK))
             addView(row().apply {
-                addView(button("‹   " + getString(R.string.lord_title)) { backToFeed() })
+                addView(button("‹   " + getString(providerTitle)) { backToFeed() })
                 addView(View(context), LinearLayout.LayoutParams(0,1,1f))
                 addView(favorite)
             })
@@ -435,9 +458,9 @@ class LordFilmActivity : Activity() {
         }
         setContentView(pageView)
         favorite.requestFocus()
-        request(true, { LordFilm.player(show) }) { player ->
+        request(true, { if (kino) KinoPub.player(show) else LordFilm.player(show) }) { player ->
             if (player == null) {
-                status.setText(R.string.lord_unavailable)
+                status.setText(if (kino) R.string.kino_error else R.string.lord_unavailable)
                 info.addView(button(getString(R.string.lord_retry)) { details(show) })
                 info.addView(button(getString(R.string.lord_site)) { open(show.url) })
                 return@request
@@ -446,6 +469,12 @@ class LordFilmActivity : Activity() {
             if (player.description.isNotBlank()) {
                 description.text = player.description
                 description.visibility = View.VISIBLE
+            }
+            if (kino && player.seasons.isEmpty()) {
+                val play = button(getString(R.string.kino_play)) { open(player.embed, show.url) }
+                info.addView(play, LinearLayout.LayoutParams(-2,-2))
+                play.requestFocus()
+                return@request
             }
             val seasons = row()
             val episodes = row()

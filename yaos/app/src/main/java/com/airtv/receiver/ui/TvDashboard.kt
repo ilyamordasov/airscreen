@@ -30,6 +30,7 @@ internal class TvDashboard(context: Context, open: (Destination) -> Unit) : Fram
         RECEIVER(R.string.dashboard_receiver, R.string.dashboard_receiver_description, R.drawable.dashboard_airplay),
         BROADCASTS(R.string.dashboard_broadcasts, R.string.dashboard_broadcasts_description, R.drawable.dashboard_broadcasts),
         LORD(R.string.lord_title, R.string.lord_summary, R.drawable.dashboard_lord),
+        KINO(R.string.kino_title, R.string.kino_summary, R.drawable.dashboard_kino),
         VPN(R.string.dashboard_vpn, R.string.dashboard_vpn_description, R.drawable.dashboard_vpn),
         UPDATES(R.string.dashboard_updates, R.string.dashboard_updates_description, R.drawable.dashboard_updates),
         SETTINGS(R.string.dashboard_settings, R.string.dashboard_settings_description, symbol = "⚙"),

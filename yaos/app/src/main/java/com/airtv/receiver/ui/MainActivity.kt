@@ -180,6 +180,7 @@ class MainActivity : Activity() {
             TvDashboard.Destination.RECEIVER -> showReceiverDetails()
             TvDashboard.Destination.BROADCASTS -> startActivity(Intent(this, BroadcastsActivity::class.java))
             TvDashboard.Destination.LORD -> startActivity(Intent(this, LordFilmActivity::class.java))
+            TvDashboard.Destination.KINO -> startActivity(Intent(this, LordFilmActivity::class.java).putExtra(LordFilmActivity.KINO, true))
             TvDashboard.Destination.VPN -> startActivity(Intent(this, VpnActivity::class.java))
             TvDashboard.Destination.UPDATES -> startActivity(Intent(this, UpdateActivity::class.java))
             TvDashboard.Destination.SETTINGS -> showSettings()

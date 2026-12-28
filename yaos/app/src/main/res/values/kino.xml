@@ -1,0 +1,10 @@
+<resources>
+    <string name="kino_title">KinoPub</string>
+    <string name="kino_summary">Фильмы и сериалы</string>
+    <string name="kino_films">Фильмы</string>
+    <string name="kino_series">Сериалы</string>
+    <string name="kino_search">Название на русском</string>
+    <string name="kino_empty">Ничего не найдено. Попробуйте русское название.</string>
+    <string name="kino_play">▶   Смотреть фильм</string>
+    <string name="kino_error">Плеер недоступен. Можно открыть страницу на сайте.</string>
+</resources>

@@ -34,7 +34,7 @@ internal object LordFilm {
     fun decode(value: String): Series? = runCatching {
         val fields = JSONArray(value)
         Series(fields.getString(0), fields.getString(1), fields.getString(2), fields.getString(3), fields.getString(4))
-            .takeIf { pagePattern.matches(it.url) }
+            .takeIf { pagePattern.matches(it.url) || KinoPub.accepts(it.url) }
     }.getOrNull()
 
     fun isEpisode(url: String): Boolean = embedPattern.matches(url.substringBefore('?')) &&
@@ -146,11 +146,11 @@ internal object LordFilm {
 
     fun cover(url: String): ByteArray {
         val secure = url.replaceFirst("http://st.kp.yandex.net/", "https://st.kp.yandex.net/")
-        require(secure.startsWith(HOME + "uploads/") || secure.startsWith("https://st.kp.yandex.net/images/film_iphone/"))
+        require(secure.startsWith(KinoPub.HOME + "images/") || secure.startsWith(HOME + "uploads/") || secure.startsWith("https://st.kp.yandex.net/images/film_iphone/"))
         return fetch(Request.Builder().url(secure))
     }
 
-    private fun fetch(builder: Request.Builder): ByteArray {
+    fun fetch(builder: Request.Builder): ByteArray {
         val request = builder.header("User-Agent", "Mozilla/5.0").build()
         return client.newCall(request).execute().use { response ->
             if (response.isRedirect && request.url.host == "st.kp.yandex.net") {
