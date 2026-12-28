@@ -246,10 +246,8 @@ class LordFilmActivity : Activity() {
             addView(title, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(7) })
             addView(meta)
             setOnFocusChangeListener { _, active ->
-                image.foreground = if (active) rounded(Color.TRANSPARENT).apply { setStroke(dp(4),Color.WHITE) } else null
+                getChildAt(0).foreground = focusRing(active)
                 title.setTextColor(if (active) getColor(R.color.accent) else Color.WHITE)
-                val scale = if (active) 1.035f else 1f
-                getChildAt(0).animate().scaleX(scale).scaleY(scale).setDuration(130).start()
             }
         }
         fun bind(star: Boolean, show: Series, position: Int) {
@@ -314,6 +312,88 @@ class LordFilmActivity : Activity() {
         return target
     }
 
+    private fun focusRing(active: Boolean) = if (active) rounded(Color.TRANSPARENT, 13).apply {
+        setStroke(dp(3), Color.WHITE)
+    } else null
+
+    @Volatile private var stripGeneration = 0
+
+    private fun loadStill(target: ImageView, still: LordFilm.Still, token: Int) {
+        val key = still.poster.ifBlank { still.sheet }
+        if (key.isBlank()) return
+        covers.get(key)?.let { target.setImageBitmap(it); return }
+        images.execute {
+            if (token != stripGeneration) return@execute
+            val bitmap = sequenceOf(still.poster, still.sheet).filter { it.isNotBlank() }.firstNotNullOfOrNull { url ->
+                runCatching {
+                    val bytes = LordFilm.frame(url)
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    require(opts.outWidth in 1..4096 && opts.outHeight in 1..4096)
+                    opts.inJustDecodeBounds = false
+                    if (url == still.sheet) {
+                        // The desktop sheet has ten columns and ten rows of five-second frames.
+                        val width = opts.outWidth / 10
+                        val height = opts.outHeight / 10
+                        val index = (still.seconds / 15).coerceIn(0, 68)
+                        val x = index % 10 * width
+                        val y = index / 10 * height
+                        @Suppress("DEPRECATION")
+                        val decoder = android.graphics.BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+                        try {
+                            decoder?.decodeRegion(android.graphics.Rect(x, y, x + width, y + height), opts)
+                        } finally { decoder?.recycle() }
+                    } else {
+                        while (opts.outWidth / opts.inSampleSize > 640) opts.inSampleSize *= 2
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    }
+                }.getOrNull()
+            }
+            if (bitmap == null) {
+                Log.w("LordFilm", "Episode still unavailable")
+                return@execute
+            }
+            covers.put(key, bitmap)
+            runOnUiThread { if (token == stripGeneration && !isDestroyed) target.setImageBitmap(bitmap) }
+        }
+    }
+
+    private fun episodeTile(number: Int, still: LordFilm.Still?, active: View, action: () -> Unit): View {
+        val image = posterView()
+        val frame = FrameLayout(this).apply {
+            addView(image, FrameLayout.LayoutParams(-1,-1))
+            if (still != null && still.seconds > 0) {
+                addView(label(getString(R.string.lord_minutes, (still.seconds + 30) / 60), 14f).apply {
+                    background = rounded(0xaa000000.toInt(), 5)
+                    setPadding(dp(6),dp(2),dp(6),dp(2))
+                }, FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.END).apply {
+                    marginEnd = dp(8)
+                    bottomMargin = dp(8)
+                })
+            }
+        }
+        val width = ((resources.displayMetrics.widthPixels - dp(64)) / 5.12f).toInt().coerceAtLeast(dp(148))
+        return column().apply {
+            id = View.generateViewId()
+            isFocusable = true
+            nextFocusUpId = active.id
+            if (android.os.Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
+            setPadding(dp(5),dp(5),dp(5),0)
+            addView(frame, LinearLayout.LayoutParams(width - dp(10),(width - dp(10))*9/16))
+            addView(row().apply {
+                addView(View(context).apply { background = rounded(0xffff6826.toInt(), 5) },
+                    LinearLayout.LayoutParams(dp(9),dp(9)).apply { marginEnd = dp(6) })
+                addView(label(getString(R.string.lord_episode, number),16f).apply { typeface = Typeface.DEFAULT_BOLD })
+            }, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(9) })
+            setOnFocusChangeListener { _, focused ->
+                frame.foreground = focusRing(focused)
+                if (focused) active.nextFocusDownId = id
+            }
+            setOnClickListener { action() }
+            if (still != null) tag = { loadStill(image, still, stripGeneration) }
+        }
+    }
+
     private fun details(show: Series) {
         selected = show
         val favorite = TvChrome.action(this, "").apply { id = View.generateViewId() }
@@ -324,20 +404,27 @@ class LordFilmActivity : Activity() {
             saved.edit().putStringSet("favorites", favorites.values.map { it.encode() }.toSet()).apply()
             updateStar()
         }
-        val info = column().apply { gravity = Gravity.CENTER_VERTICAL }
-        val body = row()
-        body.addView(poster(show), LinearLayout.LayoutParams(dp(188), dp(282)).apply { marginEnd = dp(24) })
-        body.addView(info, LinearLayout.LayoutParams(0, -1, 1f))
-        info.addView(label(show.title, 30f).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-        val summary = listOf(show.label, show.ratings).filter { it.isNotBlank() }.joinToString("    ")
-        if (summary.isNotBlank()) info.addView(label(summary, 16f, true))
-        info.setPadding(0, dp(6), 0, dp(6))
-        info.addView(favorite, LinearLayout.LayoutParams(-2,-2).apply { topMargin = dp(14); bottomMargin = dp(14) })
+        val info = column()
         val status = section(getString(R.string.lord_wait))
         info.addView(status)
         val pageView = screen().apply {
-            addView(button("‹   " + getString(R.string.lord_title)) { backToFeed() }, LinearLayout.LayoutParams(-2,-2))
-            addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+            background = GradientDrawable(GradientDrawable.Orientation.TR_BL,
+                intArrayOf(0xff352a20.toInt(), 0xff100f0e.toInt(), Color.BLACK))
+            addView(row().apply {
+                addView(button("‹   " + getString(R.string.lord_title)) { backToFeed() })
+                addView(View(context), LinearLayout.LayoutParams(0,1,1f))
+                addView(favorite)
+            })
+            val summary = listOf(show.label, show.ratings).filter { it.isNotBlank() }.joinToString("    ")
+            addView(row().apply {
+                val height = (resources.configuration.screenHeightDp / 4).coerceIn(80,148)
+                addView(poster(show), LinearLayout.LayoutParams(dp(height*2/3),dp(height)).apply { marginEnd = dp(20) })
+                addView(column().apply {
+                    addView(label(show.title, 31f).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+                    if (summary.isNotBlank()) addView(label(summary, 16f, true).apply { setPadding(0,dp(7),0,0) })
+                })
+            }, LinearLayout.LayoutParams(-1,0,1f))
+            addView(info, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(24) })
         }
         setContentView(pageView)
         favorite.requestFocus()
@@ -351,41 +438,69 @@ class LordFilmActivity : Activity() {
             info.removeView(status)
             val seasons = row()
             val episodes = row()
-            val seasonStrip = HorizontalScrollView(this).apply { isFocusable = false; addView(seasons) }
-            val episodeStrip = HorizontalScrollView(this).apply { isFocusable = false; addView(episodes) }
-            info.addView(seasonStrip, LinearLayout.LayoutParams(-1, dp(64)))
-            info.addView(episodeStrip, LinearLayout.LayoutParams(-1, dp(64)))
+            val seasonStrip = HorizontalScrollView(this).apply { isFocusable = false; isHorizontalScrollBarEnabled = false; addView(seasons) }
+            val episodeStrip = HorizontalScrollView(this).apply { isFocusable = false; isHorizontalScrollBarEnabled = false; addView(episodes) }
+            info.addView(row().apply {
+                addView(section(getString(R.string.lord_season)), LinearLayout.LayoutParams(-2,-2).apply { marginEnd = dp(18) })
+                addView(seasonStrip)
+            })
+            info.addView(episodeStrip, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(14) })
+            fun visibleStills() {
+                if (isDestroyed || selected != show) return
+                val left = episodeStrip.scrollX
+                for (i in 0 until episodes.childCount) {
+                    val tile = episodes.getChildAt(i)
+                    if (tile.left > left + episodeStrip.width + tile.width) break
+                    if (tile.right < left - tile.width) continue
+                    (tile.tag as? Function0<*>)?.invoke()
+                    tile.tag = null
+                }
+            }
+            episodeStrip.setOnScrollChangeListener { _,_,_,_,_ -> visibleStills() }
             val last = saved.getString(show.url, "").orEmpty().split("/")
             val current = last.first().toIntOrNull()?.takeIf { it in player.seasons } ?: player.seasons.keys.first()
             fun choose(season: Int) {
+                stripGeneration++
                 episodes.removeAllViews()
                 episodeStrip.scrollTo(0, 0)
-                val activeSeason = seasons.getChildAt(player.seasons.keys.indexOf(season))
-                favorite.nextFocusDownId = activeSeason.id
+                val active = seasons.getChildAt(player.seasons.keys.indexOf(season))
+                favorite.nextFocusDownId = active.id
                 for (i in 0 until seasons.childCount) {
-                    val item = seasons.getChildAt(i)
-                    item.setBackgroundResource(if (item == activeSeason) R.drawable.bg_button_primary else R.drawable.bg_button)
+                    val item = seasons.getChildAt(i) as TextView
+                    item.isSelected = item == active
+                    item.background = rounded(if (item.isSelected) 0x33ffffff else Color.TRANSPARENT, 9)
+                    item.setTextColor(if (item.isSelected) Color.WHITE else Color.LTGRAY)
                 }
                 val numbers = player.seasons.getValue(season)
                 val previous = last.getOrNull(1)?.toIntOrNull()?.takeIf { season == current && it in numbers }
                 numbers.forEach { number ->
-                    episodes.addView(button(getString(R.string.lord_episode, number)) {
+                    episodes.addView(episodeTile(number, player.stills[season to number], active) {
                         saved.edit().putString(show.url, "$season/$number").apply()
                         open(player.episode(season, number), show.url)
-                    }.apply { nextFocusUpId = activeSeason.id }, LinearLayout.LayoutParams(-2,-2).apply { marginEnd = dp(8) })
+                    })
                 }
-                episodes.getChildAt(numbers.indexOf(previous).coerceAtLeast(0)).requestFocus()
+                val target = episodes.getChildAt(numbers.indexOf(previous).coerceAtLeast(0))
+                target.requestFocus()
+                episodeStrip.post {
+                    if (target.parent == episodes) {
+                        episodeStrip.scrollTo(target.left, 0)
+                        visibleStills()
+                    }
+                }
             }
             player.seasons.keys.forEach { season ->
-                seasons.addView(button(getString(R.string.lord_season, season)) { choose(season) }.apply {
+                seasons.addView(button(season.toString()) { choose(season) }.apply {
                     id = View.generateViewId()
+                    setPadding(0,0,0,0)
                     nextFocusUpId = favorite.id
-                }, LinearLayout.LayoutParams(-2,-2).apply { marginEnd = dp(8) })
+                    setOnFocusChangeListener { _, focused -> foreground = focusRing(focused) }
+                }, LinearLayout.LayoutParams(dp(46),dp(46)).apply { marginEnd = dp(6) })
             }
             choose(current)
             seasonStrip.post { seasonStrip.scrollTo(seasons.getChildAt(player.seasons.keys.indexOf(current)).left, 0) }
         }
     }
+
 
     private fun open(url: String, referer: String? = null) {
         startActivity(Intent(this, BroadcastWebActivity::class.java)
@@ -397,6 +512,7 @@ class LordFilmActivity : Activity() {
     private fun backToFeed() {
         val previous = selected
         selected = null
+        stripGeneration++
         detailsGeneration++
         val nextStars = if (query.isEmpty()) favorites.values.toList() else emptyList()
         if (nextStars != stars) {
@@ -423,6 +539,7 @@ class LordFilmActivity : Activity() {
 
     override fun onDestroy() {
         generation++
+        stripGeneration++
         detailsGeneration++
         input.removeCallbacks(delayedSearch)
         catalog.shutdownNow()

@@ -22,7 +22,9 @@ internal object LordFilm {
     }
 
     data class Page(val shows: List<Series>, val hasNext: Boolean)
-    data class Player(val embed: String, val seasons: Map<Int, List<Int>>) {
+    data class Still(val seconds: Int, val poster: String, val sheet: String)
+    data class Player(val embed: String, val seasons: Map<Int, List<Int>>,
+                      val stills: Map<Pair<Int, Int>, Still> = emptyMap()) {
         fun episode(season: Int, number: Int): String {
             require(number in seasons.getValue(season))
             return "$embed?season=$season&episode=$number"
@@ -103,10 +105,12 @@ internal object LordFilm {
             .map { it.absUrl("data-src") }.firstOrNull(embedPattern::matches)
             ?: throw IOException("Missing series player")
         val response = fetch(Request.Builder().url(embed).header("Referer", show.url))
-        return Player(embed, parseSeasons(response.toString(Charsets.UTF_8)))
+        return parsePlayer(embed, response.toString(Charsets.UTF_8))
     }
 
-    fun parseSeasons(html: String): Map<Int, List<Int>> {
+    fun parsePlayer(embed: String, html: String): Player {
+        val firstSheet = Regex("""firstNum:\s*(\d+)""").find(html)?.groupValues?.get(1) ?: "0"
+        val stills = mutableMapOf<Pair<Int, Int>, Still>()
         val array = JSONArray(seasonsLine.find(html)?.groupValues?.get(1) ?: throw IOException("No playlist"))
         val result = sortedMapOf<Int, List<Int>>()
         for (index in 0 until array.length()) {
@@ -115,12 +119,24 @@ internal object LordFilm {
             if (season < 0 || item.optBoolean("blocked")) continue
             val entries = item.optJSONArray("episodes") ?: continue
             val episodes = (0 until entries.length()).mapNotNull {
-                entries.optJSONObject(it)?.optString("episode")?.toIntOrNull()?.takeIf { n -> n >= 0 }
+                val entry = entries.optJSONObject(it) ?: return@mapNotNull null
+                val number = entry.optString("episode").toIntOrNull()?.takeIf { n -> n >= 0 }
+                    ?: return@mapNotNull null
+                val src = entry.optJSONObject("preview")?.optString("src").orEmpty()
+                stills[season to number] = Still(entry.optInt("duration"), entry.optString("poster"),
+                    src.replace("\${spriteNum}", firstSheet))
+                number
             }.distinct().sorted()
             if (episodes.isNotEmpty()) result[season] = episodes
         }
         if (result.isEmpty()) throw IOException("No available episodes")
-        return result
+        return Player(embed, result, stills)
+    }
+
+    fun frame(url: String): ByteArray {
+        require(url.startsWith("https://img.imgilall.me/movies/video/") ||
+            Regex("""^https://[a-z0-9-]+\.interkh\.com/thumb/""").containsMatchIn(url))
+        return fetch(Request.Builder().url(url).header("Referer", "https://api.luxembd.ws/"))
     }
 
     fun cover(url: String): ByteArray {

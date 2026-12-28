@@ -28,12 +28,15 @@ class LordFilmTest {
     }
 
     @Test fun seasonNumbersComeFromThePlayerAndMayHaveGaps() {
-        val seasons = LordFilm.parseSeasons("""
-            seasons: [{"season":9,"episodes":[{"episode":"3"},{"episode":"1"}]},{"season":2,"blocked":true,"episodes":[{"episode":"1"}]},{"season":1,"episodes":[{"episode":"4"}]}]
+        val player = LordFilm.parsePlayer("https://api.luxembd.ws/embed/kp/123", """
+            preview: {firstNum:1,pad:1},
+            seasons: [{"season":9,"episodes":[{"episode":"3","duration":1440,"preview":{"src":"x/${'$'}{spriteNum}.webp"}},{"episode":"1"}]},{"season":2,"blocked":true,"episodes":[{"episode":"1"}]},{"season":1,"episodes":[{"episode":"4"}]}]
         """)
+        val seasons = player.seasons
+        assertEquals(LordFilm.Still(1440, "", "x/1.webp"), player.stills[9 to 3])
+        assertFalse(player.stills.containsKey(2 to 1))
         assertEquals(listOf(1, 9), seasons.keys.toList())
         assertEquals(listOf(1, 3), seasons[9])
-        val player = LordFilm.Player("https://api.luxembd.ws/embed/kp/123", seasons)
         assertTrue(LordFilm.isEpisode(player.episode(9, 3)))
         assertFalse(LordFilm.isEpisode("https://example.com/embed/kp/123?season=9&episode=3"))
         assertThrows(IllegalArgumentException::class.java) { player.episode(9, 2) }

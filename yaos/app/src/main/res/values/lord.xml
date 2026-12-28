@@ -12,8 +12,9 @@
     <string name="lord_failed">Не удалось загрузить каталог. Проверьте сеть или VPN.</string>
     <string name="lord_empty">Сериалы не найдены</string>
     <string name="lord_unavailable">Нет списка серий. Можно открыть страницу сериала.</string>
-    <string name="lord_season">Сезон %1$d</string>
-    <string name="lord_episode">Серия %1$d</string>
+    <string name="lord_season">Сезон</string>
+    <string name="lord_episode">%1$d серия</string>
+    <string name="lord_minutes">%1$d мин</string>
     <string name="lord_site">Открыть страницу</string>
     <string name="lord_retry">Повторить</string>
 </resources>
