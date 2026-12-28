@@ -24,7 +24,7 @@ internal object LordFilm {
     data class Page(val shows: List<Series>, val hasNext: Boolean)
     data class Still(val seconds: Int, val poster: String, val sheet: String)
     data class Player(val embed: String, val seasons: Map<Int, List<Int>>,
-                      val stills: Map<Pair<Int, Int>, Still> = emptyMap()) {
+                      val stills: Map<Pair<Int, Int>, Still> = emptyMap(), val description: String = "") {
         fun episode(season: Int, number: Int): String {
             require(number in seasons.getValue(season))
             return "$embed?season=$season&episode=$number"
@@ -101,11 +101,15 @@ internal object LordFilm {
     fun player(show: Series): Player {
         require(pagePattern.matches(show.url))
         val html = fetch(Request.Builder().url(show.url)).toString(Charsets.UTF_8)
-        val embed = Jsoup.parse(html, show.url).select("iframe[data-src]")
+        val page = Jsoup.parse(html, show.url)
+        val description = page.selectFirst(".page__text .full-text > p, .page__text .full-text > div")
+            ?.text().orEmpty().ifBlank { page.selectFirst("meta[property=og:description]")?.attr("content").orEmpty() }
+            .trim().split(Regex("""(?<=[.!?])\s+"""), limit = 3).take(2).joinToString(" ")
+        val embed = page.select("iframe[data-src]")
             .map { it.absUrl("data-src") }.firstOrNull(embedPattern::matches)
             ?: throw IOException("Missing series player")
         val response = fetch(Request.Builder().url(embed).header("Referer", show.url))
-        return parsePlayer(embed, response.toString(Charsets.UTF_8))
+        return parsePlayer(embed, response.toString(Charsets.UTF_8)).copy(description = description)
     }
 
     fun parsePlayer(embed: String, html: String): Player {
@@ -123,7 +127,8 @@ internal object LordFilm {
                 val number = entry.optString("episode").toIntOrNull()?.takeIf { n -> n >= 0 }
                     ?: return@mapNotNull null
                 val src = entry.optJSONObject("preview")?.optString("src").orEmpty()
-                stills[season to number] = Still(entry.optInt("duration"), entry.optString("poster"),
+                val poster = entry.optString("poster").takeIf { it.startsWith("https://img.imgilall.me/movies/video/") }
+                stills[season to number] = Still(entry.optInt("duration"), poster.orEmpty(),
                     src.replace("\${spriteNum}", firstSheet))
                 number
             }.distinct().sorted()

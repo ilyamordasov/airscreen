@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LordFilmTest {
+    @Test fun transparentPostersDoNotShareFramesAcrossEpisodes() {
+        val player = LordFilm.parsePlayer("embed", """
+            seasons: [{"season":1,"episodes":[{"episode":1,"poster":"data:image/gif;base64,AA","preview":{"src":"one"}},{"episode":2,"poster":"data:image/gif;base64,AA","preview":{"src":"two"}}]}]
+        """)
+        val sources = player.stills.values.map { it.poster.ifBlank { it.sheet } }
+        assertEquals(listOf("one", "two"), sources)
+    }
+
     @Test fun shortSearchRanksTitleMatchesAndRejectsExternalLinks() {
         val card = """<a class="fs-result" href="https://show.lordfilm4.my/"><img src="/uploads/a.webp">
             <div class="fs-result__title">Dexter</div></a>"""

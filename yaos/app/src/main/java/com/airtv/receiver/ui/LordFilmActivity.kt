@@ -319,8 +319,8 @@ class LordFilmActivity : Activity() {
     @Volatile private var stripGeneration = 0
 
     private fun loadStill(target: ImageView, still: LordFilm.Still, token: Int) {
-        val key = still.poster.ifBlank { still.sheet }
-        if (key.isBlank()) return
+        if (still.poster.isBlank() && still.sheet.isBlank()) return
+        val key = "episode:${still.poster}|${still.sheet}"
         covers.get(key)?.let { target.setImageBitmap(it); return }
         images.execute {
             if (token != stripGeneration) return@execute
@@ -407,6 +407,12 @@ class LordFilmActivity : Activity() {
         val info = column()
         val status = section(getString(R.string.lord_wait))
         info.addView(status)
+        val description = label("", 15f, true).apply {
+            maxLines = if (resources.configuration.screenHeightDp < 450) 2 else 3
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(9), dp(36), 0)
+            visibility = View.GONE
+        }
         val pageView = screen().apply {
             background = GradientDrawable(GradientDrawable.Orientation.TR_BL,
                 intArrayOf(0xff352a20.toInt(), 0xff100f0e.toInt(), Color.BLACK))
@@ -422,6 +428,7 @@ class LordFilmActivity : Activity() {
                 addView(column().apply {
                     addView(label(show.title, 31f).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
                     if (summary.isNotBlank()) addView(label(summary, 16f, true).apply { setPadding(0,dp(7),0,0) })
+                    addView(description)
                 })
             }, LinearLayout.LayoutParams(-1,0,1f))
             addView(info, LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(24) })
@@ -436,6 +443,10 @@ class LordFilmActivity : Activity() {
                 return@request
             }
             info.removeView(status)
+            if (player.description.isNotBlank()) {
+                description.text = player.description
+                description.visibility = View.VISIBLE
+            }
             val seasons = row()
             val episodes = row()
             val seasonStrip = HorizontalScrollView(this).apply { isFocusable = false; isHorizontalScrollBarEnabled = false; addView(seasons) }
