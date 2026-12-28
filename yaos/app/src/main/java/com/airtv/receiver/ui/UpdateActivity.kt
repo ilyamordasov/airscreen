@@ -398,16 +398,29 @@ class UpdateActivity : Activity() {
         val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
         val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
+            putExtra(Intent.EXTRA_RETURN_RESULT, true)
             clipData = ClipData.newRawUri(getString(R.string.app_name), uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
-            startActivity(intent)
+            startActivityForResult(intent, INSTALL_REQUEST)
         } catch (_: ActivityNotFoundException) {
             status.setText(R.string.update_installer_missing)
         } catch (error: SecurityException) {
             showError(error)
         }
+    }
+
+    private companion object { const val INSTALL_REQUEST = 18 }
+
+    @Deprecated("Receives results from the system package installer")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != INSTALL_REQUEST || resultCode == RESULT_OK) return
+        val code = data?.getIntExtra("android.intent.extra.INSTALL_RESULT", 0) ?: 0
+        val free = cacheDir.usableSpace / (1024 * 1024)
+        android.util.Log.w("UpdateActivity", "Installer result=$resultCode code=$code freeMiB=$free")
+        status.text = getString(R.string.update_install_incomplete, code.takeIf { it != 0 }?.toString() ?: "—", free)
     }
 
     private fun showError(error: Throwable) {

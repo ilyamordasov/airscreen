@@ -3,7 +3,10 @@ package com.airtv.receiver
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import com.airtv.receiver.update.UpdateCache
+import java.io.File
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -32,6 +35,17 @@ class FreeCastApplication : Application(), Application.ActivityLifecycleCallback
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(this)
+        Thread({
+            runCatching {
+                UpdateCache.prune(File(cacheDir, "updates"), BuildConfig.VERSION_CODE.toLong()) { file ->
+                    @Suppress("DEPRECATION")
+                    val info = packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                        ?.takeIf { it.packageName == packageName } ?: return@prune null
+                    @Suppress("DEPRECATION")
+                    if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+                }
+            }.onFailure { Log.w("FreeCastApplication", "Could not clean update cache", it) }
+        }, "update-cache").start()
     }
 
     fun receivePage(url: String) {
