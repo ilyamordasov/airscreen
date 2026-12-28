@@ -253,7 +253,12 @@ class StreamPlaybackActivity : Activity() {
         val requestGeneration = ++generation
         resolveJob?.cancel(true)
         main.removeCallbacks(refreshStream)
-        val useVpn = VpnProfileStore.load(this) != null
+        val profile = VpnProfileStore.load(this)
+        if (profile?.isPlaceholder == true) {
+            if (!silent) showError(getString(R.string.vpn_subscription_no_servers))
+            return
+        }
+        val useVpn = profile != null
         if (useVpn && !ensureVpnStarted(silent)) return
         if (!silent) {
             showLoading(if (useVpn && FreeCastVpnService.connectionState != FreeCastVpnService.State.CONNECTED) {

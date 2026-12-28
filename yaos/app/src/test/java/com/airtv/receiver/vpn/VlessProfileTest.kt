@@ -27,6 +27,66 @@ class VlessProfileTest {
         assertEquals(listOf("example.com", "second.example.com"), profiles.map { it.server })
     }
 
+    @Test fun rejectsProviderNoticeInsteadOfTreatingItAsAServer() {
+        val notice = link.replace("example.com:443", "0.0.0.0:443")
+        assertThrows(IllegalArgumentException::class.java) { VlessProfile.parse(notice) }
+        assertThrows(VlessProfile.NoServers::class.java) { VlessProfile.fromSubscription(notice) }
+        assertEquals(listOf(VlessProfile.parse(link)), VlessProfile.profilesFromSubscription("$notice\n$link"))
+    }
+
+    @Test fun rejectsAnXrayPlaceholderAndKeepsRealNodes() {
+        val notice = """{"remarks":"Restricted","outbounds":[{"protocol":"vless","settings":{"vnext":[
+            {"address":"0.0.0.0","port":443,"users":[{"id":"11111111-1111-4111-8111-111111111111"}]}
+        ]}}]}"""
+        assertThrows(VlessProfile.NoServers::class.java) { VlessProfile.fromSubscription(notice) }
+        val real = notice.replace("0.0.0.0", "valid.example")
+        assertEquals(listOf("valid.example"), VlessProfile.profilesFromSubscription("[$notice,$real]").map { it.server })
+    }
+
+    @Test fun checksSavedProfilesWhenTheProviderReturnsOnlyPlaceholders() {
+        val valid = VlessProfile.parse(link)
+        val invalid = valid.copy(server = "0.0.0.0")
+        val result = ProxyRefresh(
+            download = { VlessProfile.profilesFromSubscription(link.replace("example.com:443", "0.0.0.0:443")) },
+            saved = { listOf(invalid, valid, valid.copy(name = "Duplicate")) },
+            scan = { profiles ->
+                assertEquals(listOf(valid), profiles)
+                listOf(CheckedProxy(valid, 50))
+            },
+        ).run()
+        assertEquals(ProxyRefresh.Source.NO_SERVERS, result.source)
+        assertEquals(valid, result.ranked.single().profile)
+    }
+
+    @Test fun checksOnlyDifferentSavedNodesWhenTheFreshListFails() {
+        val fresh = VlessProfile.parse(link)
+        val saved = fresh.copy(server = "saved.example")
+        val attempts = mutableListOf<List<VlessProfile>>()
+        val result = ProxyRefresh({ listOf(fresh) }, { listOf(fresh, saved) }) {
+            attempts.add(it)
+            emptyList()
+        }.run()
+        assertEquals(listOf(listOf(fresh), listOf(saved)), attempts)
+        assertTrue(result.ranked.isEmpty())
+        assertEquals(ProxyRefresh.Source.CHECK_FAILED, result.source)
+    }
+
+    @Test fun aSuccessfulRefreshDoesNotTouchOldNodes() {
+        val valid = VlessProfile.parse(link)
+        val result = ProxyRefresh({ listOf(valid) }, { error("Unexpected fallback") }) {
+            listOf(CheckedProxy(it.single(), 12))
+        }.run()
+        assertEquals(ProxyRefresh.Source.SUBSCRIPTION, result.source)
+    }
+
+    @Test fun aDownloadFailureWithoutValidSavedNodesNeverStartsAProbe() {
+        val result = ProxyRefresh({ throw java.io.IOException() }, { emptyList() }) {
+            error("Unexpected probe")
+        }.run()
+        assertEquals(ProxyRefresh.Source.DOWNLOAD_FAILED, result.source)
+        assertTrue(result.ranked.isEmpty())
+    }
+
     @Test fun probeConfigBindsLoopbackAndRoutesEachAuthenticatedUserToItsOwnNode() {
         val first = VlessProfile.parse(link)
         val second = first.copy(server = "second.example.com")

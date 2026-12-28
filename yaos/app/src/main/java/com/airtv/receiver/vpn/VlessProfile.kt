@@ -28,7 +28,13 @@ data class VlessProfile(
     // The default data class toString would leak credentials into crash reports.
     override fun toString(): String = "VlessProfile(name=$name, server=redacted)"
 
+    internal class NoServers : IllegalArgumentException("The subscription returned placeholder addresses")
+
+    internal val isPlaceholder: Boolean
+        get() = server in PLACEHOLDERS
+
     companion object {
+        private val PLACEHOLDERS = setOf("0.0.0.0", "::", "[::]", "[0:0:0:0:0:0:0:0]", "0:0:0:0:0:0:0:0")
         internal const val MAX_SUBSCRIPTION_BYTES = 2 * 1024 * 1024
 
         fun fromSubscription(content: String): VlessProfile = profilesFromSubscription(content).first()
@@ -44,7 +50,7 @@ data class VlessProfile(
                 }.getOrElse { throw IllegalArgumentException("Подписка не содержит VLESS-ссылок") }
             }
             return candidate.lineSequence().map(String::trim).filter { it.startsWith("vless://") }
-                .mapNotNull { runCatching { parse(it) }.getOrNull() }.uniqueProfiles()
+                .mapNotNull { runCatching { parseEntry(it) }.getOrNull() }.uniqueProfiles()
         }
 
         private fun fromXraySubscription(content: String): List<VlessProfile> {
@@ -61,10 +67,11 @@ data class VlessProfile(
             }.uniqueProfiles()
         }
 
-        private fun Sequence<VlessProfile>.uniqueProfiles(): List<VlessProfile> =
-            distinctBy { it.copy(name = "") }.toList().also {
-                require(it.isNotEmpty()) { "Подписка не содержит совместимых профилей VLESS" }
-            }
+        private fun Sequence<VlessProfile>.uniqueProfiles(): List<VlessProfile> {
+            val parsed = distinctBy { it.copy(name = "") }.toList()
+            require(parsed.isNotEmpty()) { "Подписка не содержит совместимых профилей VLESS" }
+            return parsed.filterNot { it.isPlaceholder }.ifEmpty { throw NoServers() }
+        }
 
         private fun xrayProfiles(outbound: JSONObject, remarks: String): Sequence<VlessProfile> {
             val stream = outbound.optJSONObject("streamSettings")
@@ -94,7 +101,7 @@ data class VlessProfile(
                             "host" to ws?.optJSONObject("headers")?.optString("Host"),
                         ).filterValues { !it.isNullOrBlank() }
                             .entries.joinToString("&") { (key, value) -> "$key=${encode(value.orEmpty())}" }
-                        parse("$base?$query#${encode(remarks)}")
+                        parseEntry("$base?$query#${encode(remarks)}")
                     }.getOrNull()
                 }
             }
@@ -105,7 +112,11 @@ data class VlessProfile(
 
         private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-        fun parse(link: String): VlessProfile {
+        fun parse(link: String): VlessProfile = parseEntry(link).also {
+            if (it.isPlaceholder) throw NoServers()
+        }
+
+        private fun parseEntry(link: String): VlessProfile {
             require(link.length <= 8192) { "VLESS-ссылка слишком длинная" }
             val uri = runCatching { URI(link) }.getOrElse { throw IllegalArgumentException("Неверная VLESS-ссылка") }
             require(uri.scheme.equals("vless", true)) { "Нужна VLESS-ссылка" }

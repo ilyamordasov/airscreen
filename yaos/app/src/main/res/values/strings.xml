@@ -218,6 +218,12 @@
     <string name="broadcast_guide_no_next">Нет данных</string>
     <string name="vpn_stop_core">Остановить VPN</string>
     <string name="vpn_restart_core">Перезапустить VPN</string>
+    <string name="vpn_check_nodes">Проверяем доступ к TVCrate: %1$d из %2$d</string>
+    <string name="vpn_subscription_saved_node">Подписка не вернула серверов. Выбран сохранённый сервер с доступом к TVCrate.</string>
+    <string name="vpn_verified_nodes">Доступны: %1$d. Выбран узел с наименьшей задержкой.</string>
+    <string name="vpn_saved_node_recovered">Выбран сохранённый сервер с доступом к TVCrate. Новый список недоступен.</string>
+    <string name="vpn_subscription_no_servers">Провайдер не выдал серверы VPN. Проверьте статус подписки у провайдера. Настройки не изменены.</string>
+    <string name="vpn_subscription_failed">Не удалось загрузить или прочитать подписку. Список не изменён.</string>
     <string name="vpn_no_verified_nodes">Ни один узел не прошёл проверку TVCrate. Список не изменён.</string>
     <string name="stream_compatibility">Включаем совместимый режим видео…</string>
     <string name="stream_no_frame">Телевизор не вывел первый кадр. Попробуйте открыть страницу.</string>

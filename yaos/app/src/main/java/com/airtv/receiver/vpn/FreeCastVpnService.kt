@@ -69,7 +69,7 @@ class FreeCastVpnService : VpnService() {
 
     private fun startCore() {
         val profile = VpnProfileStore.load(this)
-        if (profile == null) {
+        if (profile == null || profile.isPlaceholder) {
             stopTunnel(State.NO_PROFILE)
             return
         }

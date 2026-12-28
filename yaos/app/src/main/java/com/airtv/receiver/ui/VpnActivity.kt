@@ -20,6 +20,7 @@ import com.airtv.receiver.FreeCastApplication
 import com.airtv.receiver.R
 import com.airtv.receiver.vpn.CheckedProxy
 import com.airtv.receiver.vpn.FreeCastVpnService
+import com.airtv.receiver.vpn.ProxyRefresh
 import com.airtv.receiver.vpn.ProxyScanner
 import com.airtv.receiver.vpn.VlessProfile
 import com.airtv.receiver.vpn.VpnImportServer
@@ -175,7 +176,9 @@ class VpnActivity : Activity() {
                 }
             } catch (error: Exception) {
                 runOnUiThread {
-                    if (!isDestroyed) importStatus.text = when (error.message) {
+                    if (!isDestroyed) importStatus.text = if (error is VlessProfile.NoServers) {
+                        getString(R.string.vpn_subscription_no_servers)
+                    } else when (error.message) {
                         "Подписка не содержит VLESS-ссылок", "Подписка не содержит совместимых профилей VLESS" ->
                             "Подписка не содержит совместимых профилей VLESS."
                         "Подписка слишком большая" -> "Подписка слишком большая."
@@ -205,26 +208,47 @@ class VpnActivity : Activity() {
         worker.execute {
             val result = runCatching {
                 waitForVpnToStop()
-                val profiles = downloadProfiles(source)
-                ProxyScanner(applicationContext).scan(profiles) { checked, total ->
-                    handler.post {
-                        if (!isDestroyed) importStatus.text = "Проверяем доступ к TVCrate: $checked из $total"
+                ProxyRefresh(
+                    download = { downloadProfiles(source) },
+                    saved = {
+                        listOfNotNull(VpnProfileStore.load(this)) + VpnProfileStore.proxies(this).map { it.profile }
+                    },
+                ) { profiles ->
+                    ProxyScanner(applicationContext).scan(profiles) { checked, total ->
+                        handler.post {
+                            if (!isDestroyed) importStatus.text = getString(R.string.vpn_check_nodes, checked, total)
+                        }
                     }
-                }
+                }.run()
             }
             handler.post {
                 if (!isDestroyed) {
-                    result.mapCatching { ranked ->
-                        if (ranked.isNotEmpty()) VpnProfileStore.saveProxies(this, ranked)
-                        ranked
-                    }.onSuccess { ranked ->
-                        if (ranked.isEmpty()) {
-                            Log.w(TAG, "No subscription node passed the TVCrate check")
-                            importStatus.setText(R.string.vpn_no_verified_nodes)
+                    result.mapCatching { refresh ->
+                        val ranked = refresh.ranked
+                        if (refresh.source == ProxyRefresh.Source.SUBSCRIPTION) {
+                            VpnProfileStore.saveProxies(this, ranked)
                         } else {
+                            // A partial recovery must not delete other previously saved nodes.
+                            ranked.firstOrNull()?.let { VpnProfileStore.save(this, it.profile) }
+                        }
+                        refresh
+                    }.onSuccess { refresh ->
+                        val ranked = refresh.ranked
+                        Log.i(TAG, "Proxy refresh: source=${refresh.source}, passed=${ranked.size}")
+                        if (ranked.isNotEmpty()) {
                             profileStatus.text = profileLabel()
-                            renderProxies(ranked)
-                            importStatus.text = "Доступны: ${ranked.size}. Выбран узел с наименьшей задержкой."
+                            renderProxies(if (refresh.source == ProxyRefresh.Source.SUBSCRIPTION) ranked
+                                else VpnProfileStore.proxies(this))
+                        }
+                        importStatus.text = when {
+                            refresh.source == ProxyRefresh.Source.SUBSCRIPTION ->
+                                getString(R.string.vpn_verified_nodes, ranked.size)
+                            ranked.isNotEmpty() && refresh.source == ProxyRefresh.Source.NO_SERVERS ->
+                                getString(R.string.vpn_subscription_saved_node)
+                            ranked.isNotEmpty() -> getString(R.string.vpn_saved_node_recovered)
+                            refresh.source == ProxyRefresh.Source.NO_SERVERS -> getString(R.string.vpn_subscription_no_servers)
+                            refresh.source == ProxyRefresh.Source.DOWNLOAD_FAILED -> getString(R.string.vpn_subscription_failed)
+                            else -> getString(R.string.vpn_no_verified_nodes)
                         }
                     }.onFailure { error ->
                         Log.w(TAG, "Proxy refresh failed: " + error.javaClass.simpleName)
@@ -325,6 +349,8 @@ class VpnActivity : Activity() {
 
     private fun downloadProfiles(value: String): List<VlessProfile> = try {
         VlessProfile.profilesFromSubscription(download(value, userAgent = "v2rayNG/1.10.23"))
+    } catch (error: VlessProfile.NoServers) {
+        throw error
     } catch (_: IllegalArgumentException) {
         VlessProfile.profilesFromSubscription(download(value))
     }
@@ -357,7 +383,12 @@ class VpnActivity : Activity() {
     }
 
     private fun connect(restart: Boolean = false) {
-        if (VpnProfileStore.load(this) == null) {
+        val selected = VpnProfileStore.load(this)
+        if (selected?.isPlaceholder == true) {
+            importStatus.setText(R.string.vpn_subscription_no_servers)
+            return
+        }
+        if (selected == null) {
             importStatus.text = "Сначала добавьте профиль"
             return
         }
