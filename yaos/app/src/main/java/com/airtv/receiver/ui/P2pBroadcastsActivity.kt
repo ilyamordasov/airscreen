@@ -66,6 +66,8 @@ class P2pBroadcastsActivity : Activity() {
     }
     private var engineReady = false
     private var checking = false
+    private var measurement: java.util.concurrent.Future<*>? = null
+    private var measurementId = 0
     private var visible = false
     private var prepared: Pair<AceSource, AcePlaybackSession>? = null
     private val expirePrepared = Runnable { releasePrepared(); scanNext() }
@@ -149,6 +151,12 @@ class P2pBroadcastsActivity : Activity() {
     override fun onStop() {
         FreeCastVpnService.forgetRoute(routeChanged)
         visible = false
+        if (checking) {
+            measurementId++
+            measurement?.cancel(true)
+            checking = false
+            inspect.setText(R.string.p2p_check_stream)
+        }
         releasePrepared()
         super.onStop()
     }
@@ -164,18 +172,23 @@ class P2pBroadcastsActivity : Activity() {
         checking = true
         releasePrepared()
         inspect.setText(R.string.p2p_check_in_progress)
-        checkedCards[source] = getString(R.string.p2p_check_in_progress)
-        carousel.setDescription(source, checkedCards.getValue(source))
-        probeWorker.execute {
+        carousel.setDescription(source, getString(R.string.p2p_check_in_progress))
+        val request = ++measurementId
+        measurement = probeWorker.submit {
             val port = runCatching { AceStreamEngine.port(this) }
             val result = port.mapCatching {
                 val session = AcePlaybackSession.open(it, source, timeout = 12_000)
                 try {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     CheckedStream(session, AceStreamProbe.measure(this, session))
                 } catch (error: Exception) {
                     session.stopInBackground()
                     throw error
                 }
+            }
+            if (Thread.currentThread().isInterrupted || result.exceptionOrNull() is InterruptedException) {
+                result.getOrNull()?.session?.stopInBackground()
+                return@submit
             }
             val description = result.fold({ describeProbe(it.metrics) }) {
                 Log.w(TAG, "Stream check failed (${it.javaClass.simpleName})")
@@ -189,6 +202,10 @@ class P2pBroadcastsActivity : Activity() {
                 })
             }
             runOnUiThread {
+                if (measurementId != request) {
+                    result.getOrNull()?.session?.stopInBackground()
+                    return@runOnUiThread
+                }
                 result.getOrNull()?.session?.let { session ->
                     if (visible && !isFinishing && !isDestroyed) {
                         prepared = source to session

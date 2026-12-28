@@ -36,7 +36,8 @@ class AcePlaybackActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private var session: AcePlaybackSession? = null
     private var enginePort: Int? = null
-    @Volatile private var closed = false
+    private lateinit var playbackSource: AceSource
+    @Volatile private var generation = 0
     private val firstFrameTimeout = Runnable {
         video.stopPlayback()
         mediaFailed()
@@ -50,6 +51,7 @@ class AcePlaybackActivity : Activity() {
             finish()
             return
         }
+        playbackSource = source
         video = VideoView(this)
         status = TvChrome.label(this, getString(R.string.p2p_engine_loading), 20f)
         retry = TvChrome.action(this, getString(R.string.ace_retry_playback), true).apply {
@@ -85,28 +87,34 @@ class AcePlaybackActivity : Activity() {
             mediaFailed()
             true
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!::video.isInitialized) return
         val preparedSession = IntentCompat.getSerializableExtra(intent, EXTRA_SESSION, AcePlaybackSession::class.java)
         intent.removeExtra(EXTRA_SESSION)
-        play(source, preparedSession)
+        play(playbackSource, preparedSession)
     }
 
     private fun play(source: AceSource, preparedSession: AcePlaybackSession? = null) {
+        val request = ++generation
         overlay.visibility = View.VISIBLE
         retry.visibility = View.GONE
         status.setText(R.string.p2p_engine_loading)
         Thread {
             val port = runCatching { AceStreamEngine.port(this) }.getOrElse { error ->
                 preparedSession?.stopInBackground()
-                fail(if (BuildConfig.EMBEDDED_ACE) R.string.p2p_engine_unavailable else R.string.p2p_external_engine_unavailable,
+                fail(request, if (BuildConfig.EMBEDDED_ACE) R.string.p2p_engine_unavailable else R.string.p2p_external_engine_unavailable,
                     "Engine", error)
                 return@Thread
             }
             val reusable = preparedSession?.takeIf { it.port == port }
-            if (closed) {
+            if (generation != request) {
                 reusable?.stopInBackground()
                 return@Thread
             }
-            runOnUiThread { if (!closed) status.setText(R.string.ace_connecting_source) }
+            runOnUiThread { if (generation == request) status.setText(R.string.ace_connecting_source) }
             val response = runCatching { reusable ?: AcePlaybackSession.open(port, source) }.getOrElse { error ->
                 val message = when (error) {
                     is AcePlaybackSession.PremiumRequired -> R.string.ace_premium_required
@@ -114,11 +122,11 @@ class AcePlaybackActivity : Activity() {
                     is SocketTimeoutException -> R.string.ace_source_timeout
                     else -> R.string.ace_source_unavailable
                 }
-                fail(message, "Source", error)
+                fail(request, message, "Source", error)
                 return@Thread
             }
             runOnUiThread {
-                if (closed) {
+                if (generation != request) {
                     response.stopInBackground()
                     return@runOnUiThread
                 }
@@ -134,17 +142,18 @@ class AcePlaybackActivity : Activity() {
 
     private fun mediaFailed() {
         main.removeCallbacks(firstFrameTimeout)
+        val request = generation
         val port = enginePort ?: return
         endSession()
         Thread {
             val message = if (AceStreamEngine.isReady(port)) R.string.ace_no_video else R.string.ace_engine_connection_lost
-            runOnUiThread { if (!closed) showError(message) }
+            runOnUiThread { if (generation == request) showError(message) }
         }.start()
     }
 
-    private fun fail(message: Int, stage: String, error: Throwable) {
+    private fun fail(request: Int, message: Int, stage: String, error: Throwable) {
         Log.w(TAG, "$stage failed (${error.javaClass.simpleName})")
-        runOnUiThread { if (!closed) showError(message) }
+        runOnUiThread { if (generation == request) showError(message) }
     }
 
     private fun showError(message: Int) {
@@ -157,12 +166,17 @@ class AcePlaybackActivity : Activity() {
         retry.requestFocus()
     }
 
-    override fun onDestroy() {
-        closed = true
+    override fun onStop() {
+        generation++
         main.removeCallbacks(firstFrameTimeout)
-        if (::video.isInitialized) video.stopPlayback()
+        if (::video.isInitialized) {
+            video.stopPlayback()
+            // VideoView retains its URI across surface recreation unless explicitly cleared.
+            video.setVideoURI(null)
+            Log.i(TAG, "Released video on stop")
+        }
         endSession()
-        super.onDestroy()
+        super.onStop()
     }
 
     private fun endSession() {
